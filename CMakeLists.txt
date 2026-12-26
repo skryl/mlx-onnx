@@ -58,6 +58,7 @@ else()
     if(MLX_ONNX_BUILD_PYTHON_BINDINGS)
       # Both extensions must use the same tracing state, streams and allocator.
       set(BUILD_SHARED_LIBS ON)
+      set(CMAKE_INSTALL_LIBDIR lib)
     else()
       set(MLX_BUILD_GGUF OFF)
       set(MLX_BUILD_SAFETENSORS OFF)
@@ -76,8 +77,14 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
+if(MLX_ONNX_BUILD_PYTHON_BINDINGS)
+  # Only MLX is shared. Keep the exporter in _core even when configured
+  # with BUILD_SHARED_LIBS=ON so the wheel has no uninstalled dependencies.
+  set(MLX_ONNX_LIBRARY_TYPE STATIC)
+endif()
 add_library(
   mlx_onnx
+  ${MLX_ONNX_LIBRARY_TYPE}
   src/export.cpp
   src/trace.cpp
   src/api.cpp
@@ -113,13 +120,14 @@ target_link_libraries(mlx_onnx PUBLIC mlx nlohmann_json::nlohmann_json)
 if(MLX_ONNX_BUILD_PYTHON_BINDINGS)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/python/src)
   install(TARGETS core LIBRARY DESTINATION mlx COMPONENT python)
-  install(TARGETS mlx LIBRARY DESTINATION mlx/lib COMPONENT python)
-  if(TARGET mlx-metallib)
-    install(
-      FILES ${CMAKE_CURRENT_BINARY_DIR}/mlx/mlx/backend/metal/kernels/mlx.metallib
-      DESTINATION mlx/lib
-      COMPONENT python)
-  endif()
+  # Use upstream's install rules for libmlx, the Metal kernels, public
+  # headers and CMake targets. python -m mlx --cmake-dir returns this prefix.
+  install(CODE "
+    execute_process(
+      COMMAND \"${CMAKE_COMMAND}\" --install \"${CMAKE_CURRENT_BINARY_DIR}/mlx\"
+              --prefix \"\${CMAKE_INSTALL_PREFIX}/mlx\" --config \"$<CONFIG>\"
+      COMMAND_ERROR_IS_FATAL ANY)
+    " COMPONENT python)
   install(
     DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/mlx/python/mlx/
     DESTINATION mlx

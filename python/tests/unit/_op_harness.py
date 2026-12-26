@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from typing import Sequence
-
-import numpy as np
-import pytest
+from collections.abc import Sequence
 
 import mlx_onnx as ir
-
+import numpy as np
+import pytest
 from _op_cases import build_case
 
 

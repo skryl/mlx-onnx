@@ -1,12 +1,14 @@
 import re
+import shlex
+import sys
 from pathlib import Path
 
 from invoke import task
 
-
 REPO_ROOT = Path(__file__).resolve().parent
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 README_PATH = REPO_ROOT / "README.md"
+CMAKE_PATH = REPO_ROOT / "CMakeLists.txt"
 
 
 def _bump_four_part_version(version: str) -> str:
@@ -21,54 +23,46 @@ def _bump_four_part_version(version: str) -> str:
 
 @task
 def test(c):
-    """Run the full Python test suite."""
-    c.run(
-        "python -m pytest python/tests -q --ignore=python/tests/test_examples.py",
-        pty=True,
-    )
-    c.run(
-        (
-            "python -c \"import sys, pytest, mlx.core as mx; "
-            "mx.set_default_device(mx.cpu); "
-            "sys.exit(pytest.main(['python/tests/test_examples.py', '-q']))\""
-        ),
-        pty=True,
-    )
-    c.run(
-        (
-            "python -c \"import sys, pytest, mlx.core as mx; "
-            "mx.set_default_device(mx.gpu); "
-            "sys.exit(pytest.main(['python/tests/test_examples.py', '-q']))\""
-        ),
-        pty=True,
-    )
+    """Run all CPU tests and repeat the examples and fast kernels on available GPUs."""
+    import mlx.core as mx
+
+    def run(device, *paths):
+        command = (
+            "import sys, pytest, mlx.core as mx; "
+            f"mx.set_default_device(mx.{device}); "
+            "sys.exit(pytest.main(sys.argv[1:]))"
+        )
+        c.run(shlex.join([sys.executable, "-c", command, "-q", "-rs", *paths]))
+
+    run("cpu", "python/tests")
+    if mx.is_available(mx.gpu):
+        run("gpu", "python/tests/test_examples.py", "python/tests/unit/test_fast.py")
 
 
 @task
 def bump_version(c):
-    """Bump project version by 0.0.0.1 in pyproject.toml and README badge."""
-    _ = c
-    pyproject_text = PYPROJECT_PATH.read_text(encoding="utf-8")
+    """Bump the build number in Python, CMake and the README badge."""
+    pyproject = PYPROJECT_PATH.read_text(encoding="utf-8")
     match = re.search(
-        r"(?m)^version\s*=\s*\"(?P<version>\d+\.\d+\.\d+\.\d+)\"\s*$",
-        pyproject_text,
+        r'^version\s*=\s*"(\d+\.\d+\.\d+\.\d+)"\s*$', pyproject, re.MULTILINE
     )
     if match is None:
         raise RuntimeError("could not locate version in pyproject.toml")
 
-    old_version = match.group("version")
+    old_version = match[1]
     new_version = _bump_four_part_version(old_version)
-    updated_pyproject = pyproject_text[: match.start("version")] + new_version + pyproject_text[match.end("version") :]
-    PYPROJECT_PATH.write_text(updated_pyproject, encoding="utf-8")
+    files = {
+        PYPROJECT_PATH: f'"{old_version}"',
+        CMAKE_PATH: f"project(mlx_onnx VERSION {old_version} ",
+        README_PATH: f"img.shields.io/badge/version-{old_version}-blue",
+    }
+    updates = {}
+    for path, marker in files.items():
+        text = path.read_text(encoding="utf-8")
+        if text.count(marker) != 1:
+            raise RuntimeError(f"expected version {old_version} in {path.name}")
+        updates[path] = text.replace(marker, marker.replace(old_version, new_version))
 
-    readme_text = README_PATH.read_text(encoding="utf-8")
-    readme_updated = re.sub(
-        r"(img\.shields\.io/badge/version-)\d+\.\d+\.\d+\.\d+(-blue)",
-        rf"\g<1>{new_version}\2",
-        readme_text,
-        count=1,
-    )
-    if readme_text != readme_updated:
-        README_PATH.write_text(readme_updated, encoding="utf-8")
-
-    print(f"Bumped version: {old_version} -> {new_version}")
+    for path, text in updates.items():
+        path.write_text(text, encoding="utf-8")
+    print(f"Bumped version from {old_version} to {new_version}")

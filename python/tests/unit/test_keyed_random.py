@@ -1,10 +1,9 @@
 import mlx.core as mx
+import mlx_onnx as ir
 import numpy as np
 import onnx
 import onnxruntime as ort
 import pytest
-
-import mlx_onnx as ir
 from _runtime import assert_export
 
 

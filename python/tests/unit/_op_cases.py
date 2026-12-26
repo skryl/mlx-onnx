@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import mlx.core as mx
-import mlx.nn as nn
+import mlx_onnx as ir
 import numpy as np
 
-import mlx_onnx as ir
+from mlx import nn
 
 
 @dataclass

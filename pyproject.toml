@@ -40,8 +40,8 @@ test = [
   "pytest>=8.0",
   "einops>=0.8.2",
   "numpy",
-  "onnx",
-  "onnxruntime",
+  "onnx>=1.21",
+  "onnxruntime>=1.26",
 ]
 
 [project.urls]

@@ -6,11 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import mlx.core as mx
-import mlx.nn as nn
+import mlx_onnx as ir
 import pytest
 
-import mlx_onnx as ir
-
+from mlx import nn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_ROOT = REPO_ROOT / "mlx-examples"

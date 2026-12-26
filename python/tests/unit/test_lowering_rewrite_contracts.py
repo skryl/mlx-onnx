@@ -4,12 +4,10 @@ import json
 import os
 import tempfile
 
-import numpy as np
-import pytest
-
 import mlx.core as mx
 import mlx_onnx as ir
-
+import numpy as np
+import pytest
 from _op_cases import build_case
 
 
