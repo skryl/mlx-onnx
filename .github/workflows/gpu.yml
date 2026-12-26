@@ -56,7 +56,7 @@ jobs:
           python -m pip check
           python -c 'import mlx_onnx, mlx.core as mx; print(mlx_onnx.__version__, mx.__version__)'
 
-      - name: Test example exports, fast kernels and quantized operations on Metal
+      - name: Run the full export suite with Metal as the default device
         run: python -m invoke test --device gpu
 
       - name: Test the entire CPU suite on the same wheel

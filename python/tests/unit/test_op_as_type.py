@@ -23,13 +23,13 @@ def test_as_type_lowers_to_cast_with_expected_to_attribute():
 def test_bfloat16_cast_rounds_before_float32_computation(tmp_path, dtype):
     # Include both halfway cases for round-to-nearest-even and integers
     # that lose precision. The exported graph still uses float32 for math.
-    x = mx.array([1.00390625, 1.01171875, -0.999, 257.0, -1133.0], dtype)
-
     def forward(a):
         b = a.astype(mx.bfloat16).astype(mx.float32)
         return b, b * 2 + 1
 
-    assert_export(tmp_path, forward, x, rtol=0, atol=0)
+    with mx.stream(mx.cpu if dtype == mx.float64 else mx.default_device()):
+        x = mx.array([1.00390625, 1.01171875, -0.999, 257.0, -1133.0], dtype)
+        assert_export(tmp_path, forward, x, rtol=0, atol=0)
 
 
 def test_bfloat16_cast_requires_opset_13(tmp_path):

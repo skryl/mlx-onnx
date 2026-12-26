@@ -80,8 +80,10 @@ def test_sort_and_stable_indices(tmp_path, axis, dtype):
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.float32, mx.float64])
 def test_sort_nan(tmp_path, dtype):
-    x = mx.array([3, np.nan, 1, 1, -2, np.inf, -np.inf, np.nan, np.inf], dtype)
-    assert_export(tmp_path, lambda a: (mx.sort(a), mx.argsort(a)), x)
+    # MLX only supports float64 computation on CPU.
+    with mx.stream(mx.cpu if dtype == mx.float64 else mx.default_device()):
+        x = mx.array([3, np.nan, 1, 1, -2, np.inf, -np.inf, np.nan, np.inf], dtype)
+        assert_export(tmp_path, lambda a: (mx.sort(a), mx.argsort(a)), x)
 
 
 def test_partition_prefix_orders_nan_after_positive_infinity(tmp_path):

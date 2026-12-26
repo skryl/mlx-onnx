@@ -31,7 +31,7 @@ def test(c, device="auto"):
     if device == "gpu" and not mx.is_available(mx.gpu):
         raise RuntimeError("MLX GPU requested but unavailable")
 
-    def run(device, *paths):
+    def run(device):
         command = (
             "import sys, pytest, mlx.core as mx; "
             f"mx.set_default_device(mx.{device}); "
@@ -39,17 +39,12 @@ def test(c, device="auto"):
             f"assert mx.arange(4, dtype=mx.float32, stream=mx.{device}).sum().item() == 6; "
             "sys.exit(pytest.main(sys.argv[1:]))"
         )
-        c.run(shlex.join([sys.executable, "-c", command, "-q", "-rs", *paths]))
+        c.run(shlex.join([sys.executable, "-c", command, "-q", "-rs", "python/tests"]))
 
     if device in ("auto", "cpu"):
-        run("cpu", "python/tests")
+        run("cpu")
     if device == "gpu" or (device == "auto" and mx.is_available(mx.gpu)):
-        run(
-            "gpu",
-            "python/tests/test_examples.py",
-            "python/tests/unit/test_fast.py",
-            "python/tests/unit/test_quantization.py",
-        )
+        run("gpu")
 
 
 @task

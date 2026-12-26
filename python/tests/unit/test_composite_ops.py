@@ -48,8 +48,9 @@ def test_vector_and_matrix_operations(tmp_path):
 def test_linalg_ops(tmp_path):
     def fun(a):
         return (
-            mx.linalg.det(a),
-            *mx.linalg.slogdet(a),
+            # MLX requires CPU streams for determinant operations.
+            mx.linalg.det(a, stream=mx.cpu),
+            *mx.linalg.slogdet(a, stream=mx.cpu),
             mx.linalg.diagonal(a),
             mx.linalg.trace(a),
             mx.linalg.vector_norm(a, axis=-1),
