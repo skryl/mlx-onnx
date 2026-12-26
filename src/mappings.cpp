@@ -80,6 +80,7 @@ constexpr auto kOnnxOpPairs = std::to_array<std::pair<const char*, const char*>>
     {"Full", "Identity"},
     {"RandomBits", "Gather"},
     {"Matmul", "MatMul"},
+    {"BlockMaskedMM", "MatMul"},
     {"Quantize", "BitShift"},
     {"QuantizedMatmul", "MatMul"},
     {"GatherQMM", "MatMul"},

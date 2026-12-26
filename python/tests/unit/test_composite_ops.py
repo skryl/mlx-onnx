@@ -4,6 +4,31 @@ import pytest
 from _runtime import assert_export
 
 
+@pytest.mark.parametrize("block", [32, 64])
+@pytest.mark.parametrize("masks", ["out", "lhs", "rhs", "all"])
+@pytest.mark.parametrize("boolean", [True, False])
+def test_block_masked_mm(tmp_path, block, masks, boolean):
+    n = block + 3
+    a = mx.arange(n * (n + 2), dtype=mx.float32).reshape(n, n + 2) % 7 - 2
+    b = mx.arange((n + 2) * n, dtype=mx.float32).reshape(n + 2, n) % 5 - 1
+    mask = mx.array([[[1.0, 0], [0, -0.5]], [[0.5, 0], [1, 1]]])
+    if boolean:
+        mask = mask != 0
+
+    def f(x, y, m):
+        return mx.block_masked_mm(
+            x,
+            y,
+            block,
+            mask_out=m if masks in ("out", "all") else None,
+            mask_lhs=m[..., ::-1] if masks in ("lhs", "all") else None,
+            mask_rhs=m[..., ::-1, :] if masks in ("rhs", "all") else None,
+        )
+
+    batch = mx.stack([a, a + 1])
+    assert_export(tmp_path, f, batch, b, mx.ones_like(mask), feeds=(batch, b, mask))
+
+
 def test_vector_and_matrix_operations(tmp_path):
     def fun(x, y):
         return (

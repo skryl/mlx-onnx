@@ -4,9 +4,75 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
 
 namespace mlx::onnx::detail {
 namespace {
+
+void lower_block_masked_mm(Subgraph& graph) {
+  // MLX has already broadcast the inputs, including any default all-true
+  // operand mask. Three inputs means output only, four means operands only.
+  const auto& inputs = graph.node.inputs;
+  const auto& args = graph.node.arguments;
+  if (inputs.size() < 3 || inputs.size() > 5 ||
+      graph.node.outputs.size() != 1 || args.size() != 1 ||
+      (args[0] != 32 && args[0] != 64)) {
+    graph.unsupported("expected block size 32 or 64 and one to three masks");
+  }
+  const int64_t block = args[0].get<int64_t>();
+  const auto& a = graph.shape();
+  const auto& b = graph.shape(1);
+  const auto rank = a.size();
+  const auto& dtype = graph.dtype();
+  if (rank < 2 || rank != b.size() ||
+      !std::equal(a.begin(), a.end() - 2, b.begin()) ||
+      a.back() != b[rank - 2] || !is_floating_dtype(dtype) ||
+      dtype != graph.dtype(1)) {
+    graph.unsupported("incompatible matrix shapes or dtypes");
+  }
+
+  // Gather a tile for each row and column. The last tile can be partial.
+  std::unordered_map<int64_t, std::string> indices;
+  const auto tiles = [&](int64_t length) {
+    auto [it, added] = indices.try_emplace(length);
+    if (added) {
+      auto range = graph.apply(
+          "Range",
+          {graph.scalar("int64", 0),
+           graph.scalar("int64", length),
+           graph.scalar("int64", 1)});
+      it->second = graph.apply("Div", {range, graph.scalar("int64", block)});
+    }
+    return it->second;
+  };
+  const auto masked = [&](const std::string& x, const Shape& shape, size_t i) {
+    auto mask = inputs[i];
+    auto expected = shape;
+    for (auto axis : {rank - 2, rank - 1}) {
+      auto length = shape[axis];
+      if (length < 0)
+        graph.unsupported("unknown matrix dimensions");
+      expected[axis] = length / block + (length % block != 0);
+      mask = graph.apply("Gather", {mask, tiles(length)}, {{"axis", axis}});
+    }
+    if (graph.shape(i) != expected ||
+        (graph.dtype(i) != "bool" && graph.dtype(i) != dtype)) {
+      graph.unsupported("incompatible block mask shape or dtype");
+    }
+    return graph.dtype(i) == "bool"
+        ? graph.apply("Where", {mask, x, graph.scalar(dtype, 0)})
+        : graph.apply("Mul", {mask, x});
+  };
+  const auto n = inputs.size();
+  const auto lhs = n >= 4 ? masked(inputs[0], a, n - 2) : inputs[0];
+  const auto rhs = n >= 4 ? masked(inputs[1], b, n - 1) : inputs[1];
+  auto shape = a;
+  shape.back() = b.back();
+  auto result = graph.apply("MatMul", {lhs, rhs});
+  if (n != 4)
+    result = masked(result, shape, 2);
+  graph.output(result, shape, dtype);
+}
 
 void lower_searchsorted(Subgraph& graph) {
   graph.check_arity(2);
@@ -172,7 +238,9 @@ void lower_sort(Subgraph& graph) {
 
 bool lower_indexing(Subgraph& graph) {
   const auto& op = graph.node.op;
-  if (op == "SearchSorted") {
+  if (op == "BlockMaskedMM") {
+    lower_block_masked_mm(graph);
+  } else if (op == "SearchSorted") {
     lower_searchsorted(graph);
   } else if (
       op == "Sort" || op == "ArgSort" || op == "Partition" ||
