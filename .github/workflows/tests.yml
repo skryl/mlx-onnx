@@ -1,6 +1,7 @@
 name: Tests
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -20,19 +21,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.11"
-          - os: ubuntu-latest
-            python: "3.14"
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
+        python: ["3.11", "3.14"]
+        exclude:
           - os: macos-latest
-            python: "3.14"
+            python: "3.11"
     runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      OPENBLAS_NUM_THREADS: 1
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,12 +53,18 @@ jobs:
           CC: clang
           CXX: clang++
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install --upgrade pip build twine
           python -m build
+          python -m twine check --strict dist/*
 
       - name: Install and test the wheel
         run: |
           wheels=(dist/*.whl)
-          python -m pip install "${wheels[0]}[test]"
+          requirements=()
+          if [[ "${{ matrix.python }}" == '3.11' ]]; then
+            requirements+=(onnx==1.21.0 onnxruntime==1.26.0)
+          fi
+          python -m pip install "${wheels[0]}[test]" "${requirements[@]}"
+          python -m pip check
           python -m mlx --version
           python -m invoke test
