@@ -22,6 +22,21 @@ for a C++20 application using MLX 0.33.0.
   The defaults are `external_data=false`, `external_data_file="weights.bin"` and `external_data_size_threshold=1024`.
 - `struct OnnxBinaryArtifact { std::string model_bytes; std::string external_data_bytes; bool has_external_data; };`
 
+## Choosing a writer
+
+For a single file, pass the callable and its sample inputs to `export_onnx`.
+For repeated conversions, capture the callable once with `export_ir_json`
+and pass the resulting string to `ir_compatibility_report_json` and
+`ir_to_onnx`. Use the same opset in both calls.
+
+Set `external_data` when you want to move large initializers out of the
+protobuf. Set `external_data_file` explicitly if several models share a
+directory, since the C++ default is `weights.bin` for every model.
+`external_data_size_threshold` is measured in bytes. When writing a
+prebuilt artifact, preserve the tensor file name encoded in the model
+and keep both files together. The [validation walkthrough](export-and-check.md#write-the-model-and-check-it)
+also applies to binary files written by C++.
+
 ## Function signatures
 
 - `std::string ir_to_onnx_json(const std::string& ir_json, int64_t opset, const std::string& model_name)`

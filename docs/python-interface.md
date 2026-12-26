@@ -3,6 +3,19 @@
 Follow [the installation steps](../README.md#install-from-source) and use
 `import mlx_onnx as mxonnx`. The package provides its own build of MLX 0.33.0.
 
+For a complete first export, follow [Export an MLX model and compare its predictions](export-and-check.md). The guide covers installation, the compatibility report, an independent input and external weights.
+
+## Pick an export path
+
+| Goal | API |
+| --- | --- |
+| Write a model directly from an MLX callable | `export_onnx` |
+| Check several opsets against the same trace | `export_ir` followed by `ir_compatibility_report_json` |
+| Save a trace for later conversion | `export_ir_json` followed by `ir_to_onnx` |
+| Inspect converted nodes and initializer metadata | `export_onnx_json` or `ir_to_onnx_json` |
+
+The JSON representations are intended for inspection and interchange. Use the binary writer for an ONNX Runtime session.
+
 ## Tracing a callable
 
 Pass positional and keyword `mlx.core.array` objects to the trace APIs.

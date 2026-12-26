@@ -74,6 +74,12 @@ them. Consequently these names may be absent from the saved graph.
 - `CumLogAddExp` becomes a stable prefix of pairwise log-additions.
   `Contiguous` preserves logical values and `BitwiseInvert` uses XOR.
 
+## Precision and edge cases in 0.33.0.0
+
+- Integer floor division by zero produces a quotient of zero and a remainder equal to the dividend. For the minimum signed integer divided by `-1`, the quotient wraps to the minimum and the remainder is zero. `divmod` returns the same pair.
+- When a bfloat16 result is represented in float32, a conversion can still need an intermediate rounding step. Explicit bfloat16 cast round trips preserve this rounding from opset 13 onward.
+- A bit reinterpretation preserves the bit pattern, while a numeric cast converts the value. A graph requiring ONNX `BitCast` needs opset 26 and a runtime that implements it. See the [two-opset example](python-interface.md#tracing-a-callable).
+
 ## Limits and validation
 
 MLX tracing and ONNX execution are separate stages. Arbitrary custom
@@ -85,3 +91,5 @@ model still records concrete input dimensions.
 
 See [the native architecture](native-architecture.md) for implementation
 files and [the Python tests](../python/tests/unit) for executable examples.
+
+Use the [end-to-end comparison](export-and-check.md) to check a fresh input, inspect runtime metadata and diagnose numerical differences.
