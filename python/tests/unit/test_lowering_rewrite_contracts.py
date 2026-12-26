@@ -670,13 +670,12 @@ def test_bitwise_binary_signed_shift_cast_contract_and_parity():
         ],
     }
     stub = _stub(payload, model_name="contract_bitwise_signed_shift")
-    assert _op_types(stub) == ["Cast", "Cast", "BitShift", "Cast"]
-    assert _nodes(stub)[0]["attributes"] == {"to": "UINT32"}
-    assert _nodes(stub)[1]["attributes"] == {"to": "UINT32"}
-    assert _nodes(stub)[2]["attributes"] == {"direction": "RIGHT"}
-    assert _nodes(stub)[3]["attributes"] == {"to": "INT32"}
+    assert _op_types(stub).count("BitwiseXor") == 2
+    shift = next(n for n in _nodes(stub) if n["op_type"] == "BitShift")
+    assert shift["attributes"] == {"direction": "RIGHT"}
+    assert _nodes(stub)[-1]["attributes"] == {"to": "INT32"}
 
-    x = np.asarray([[16, 9], [8, 4]], dtype=np.int32)
+    x = np.asarray([[16, -9], [-8, 4]], dtype=np.int32)
     y = np.asarray([[1, 2], [3, 1]], dtype=np.int32)
     out = _run_ort(payload, {"x": x, "y": y}, model_name="parity_bitwise_signed_shift")
     expected = np.right_shift(x, y)

@@ -52,6 +52,8 @@ constexpr auto kOnnxOpPairs = std::to_array<std::pair<const char*, const char*>>
     {"Square", "Mul"},
     {"Divide", "Div"},
     {"AsType", "Cast"},
+    {"View", "BitCast"},
+    {"Hadamard", "Split"},
     {"Exp", "Exp"},
     {"Log", "Log"},
     {"Sin", "Sin"},

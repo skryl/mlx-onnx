@@ -88,6 +88,7 @@ add_library(
   src/indexing.cpp
   src/math.cpp
   src/reductions.cpp
+  src/layout.cpp
   src/random.cpp
   src/scatter.cpp
   src/mappings.cpp
