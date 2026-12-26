@@ -4,6 +4,8 @@
 #include "mlx/ops.h"
 #include "mlx/primitives.h"
 
+#include <array>
+#include <cmath>
 #include <limits>
 #include <string_view>
 #include <unordered_map>
@@ -14,6 +16,114 @@ namespace mlx::onnx::detail {
 namespace {
 
 using Arrays = std::vector<mx::array>;
+
+// The E4M3 format uses exponent 15 for finite values up to 448 and
+// reserves only the last code of each sign for NaN.
+float fp8_value(int code) {
+  const auto magnitude = code & 127;
+  const auto exponent = magnitude >> 3;
+  const auto fraction = magnitude & 7;
+  const float value = magnitude == 127 ? std::numeric_limits<float>::quiet_NaN()
+      : exponent                       ? std::ldexp(8 + fraction, exponent - 10)
+                                       : std::ldexp(fraction, -9);
+  return code & 128 ? -value : value;
+}
+
+mx::array from_fp8(const mx::array& x, mx::Dtype dtype, mx::Stream stream) {
+  std::array<float, 256> values;
+  for (int code = 0; code < values.size(); ++code) {
+    values[code] = fp8_value(code);
+  }
+  const mx::array table(values.begin(), {256}, mx::float32);
+  return mx::astype(mx::take(table, x, 0, stream), dtype, stream);
+}
+
+mx::array to_fp8(const mx::array& x, mx::Stream stream) {
+  // Using midpoints avoids floating point bitcasts on ONNX opsets below 26.
+  // At a tie select the even code, exactly as MLX does.
+  std::array<float, 126> boundaries;
+  for (int i = 0; i < boundaries.size(); ++i) {
+    boundaries[i] = (fp8_value(i) + fp8_value(i + 1)) * 0.5f;
+  }
+  const mx::array midpoints(boundaries.begin(), {126}, mx::float32);
+  const auto magnitude = mx::abs(x, stream);
+  const auto low = mx::searchsorted(midpoints, magnitude, "left", stream);
+  const auto high = mx::searchsorted(midpoints, magnitude, "right", stream);
+  const auto odd = mx::bitwise_and(low, mx::array(1, mx::uint32), stream);
+  const auto rounded =
+      mx::where(mx::astype(odd, mx::bool_, stream), high, low, stream);
+  const auto code = mx::where(
+      mx::isnan(x, stream), mx::array(127, mx::uint32), rounded, stream);
+  const auto sign = mx::multiply(
+      mx::astype(mx::signbit(x, stream), mx::uint32, stream),
+      mx::array(128, mx::uint32),
+      stream);
+  return mx::astype(mx::add(code, sign, stream), mx::uint8, stream);
+}
+
+std::string mode_name(mx::QuantizationMode mode) {
+  using Mode = mx::QuantizationMode;
+  switch (mode) {
+    case Mode::Mxfp4:
+      return "mxfp4";
+    case Mode::Mxfp8:
+      return "mxfp8";
+    case Mode::Nvfp4:
+      return "nvfp4";
+    case Mode::Affine:
+      return "affine";
+  }
+  throw std::invalid_argument("[export_ir] unknown quantization mode");
+}
+
+// The portable MLX implementation builds a graph of arithmetic, lookups and
+// bit operations. Selecting the CPU stream here only affects tracing, not the
+// device used to run the exported ONNX model.
+mx::array
+qqmm(const Arrays& inputs, const mx::Primitive& primitive, bool gather) {
+  const auto& x = inputs.at(0);
+  const auto& w = inputs.at(1);
+  const auto metadata = gather ? 4 : 2;
+  const bool packed = w.dtype() == mx::uint32;
+  const auto global = metadata + (packed ? 1 : 0);
+  const bool has_scales = inputs.size() == global + 2;
+  if (!has_scales && inputs.size() != global) {
+    throw std::invalid_argument("[export_ir] unexpected QQMM input count");
+  }
+  const auto format = [&] {
+    if (gather) {
+      const auto [group, bits, mode, lhs_sorted, rhs_sorted] =
+          static_cast<const mx::GatherQQMM&>(primitive).state();
+      return std::make_tuple(group, bits, mode);
+    }
+    return static_cast<const mx::QQMatmul&>(primitive).state();
+  }();
+  const auto [group, bits, quant_mode] = format;
+  const auto mode = mode_name(quant_mode);
+  const mx::Device cpu(mx::Device::cpu);
+  const auto decode = [&](mx::array a, int index) {
+    std::optional<mx::array> scale, encoded;
+    if (has_scales)
+      scale = inputs.at(global + index);
+    if (index == 1 && packed) {
+      encoded = inputs.at(metadata);
+    } else {
+      // Accumulation and quantization scales in QQMM are single precision.
+      auto parts = mx::quantize(
+          mx::astype(a, mx::float32, cpu), group, bits, mode, scale, cpu);
+      a = parts.at(0);
+      encoded = parts.at(1);
+    }
+    return mx::dequantize(
+        a, *encoded, std::nullopt, group, bits, mode, scale, mx::float32, cpu);
+  };
+  const auto lhs = decode(x, 0);
+  const auto rhs = mx::swapaxes(decode(w, 1), -1, -2, cpu);
+  auto result = gather
+      ? mx::gather_mm(lhs, rhs, inputs[2], inputs[3], false, cpu)
+      : mx::matmul(lhs, rhs, cpu);
+  return mx::astype(result, x.dtype(), cpu);
+}
 
 mx::array grouped_mm(const Arrays& inputs, mx::Stream stream) {
   const auto& x = inputs.at(0);
@@ -94,15 +204,15 @@ logcumsumexp(mx::array value, const mx::Scan& scan, mx::Stream stream) {
   return value;
 }
 
-} // namespace
-
 // MLX 0.33's native exporter cannot serialize some built-in primitives.
 // Rewrite those nodes before its tracing pass finishes. Rebuild only consumers
 // of replaced tensors, preserving shared subgraphs and multi-output ordering.
 // This must not call the user's function again or mutate any of its arrays.
-Arrays normalize_trace(Arrays outputs) {
+Arrays normalize_subgraph(Arrays outputs, const Arrays& boundaries) {
   std::unordered_map<uintptr_t, mx::array> replaced;
   std::unordered_set<uintptr_t> seen;
+  for (const auto& input : boundaries)
+    seen.insert(input.id());
   std::vector<std::pair<const mx::array*, bool>> stack;
   for (const auto& output : outputs)
     stack.emplace_back(&output, false);
@@ -123,8 +233,9 @@ Arrays normalize_trace(Arrays outputs) {
     }
     auto& primitive = a.primitive();
     const std::string_view name = primitive.name();
-    const bool rewrite =
-        name == "GroupedMM" || name == "SegmentedMM" || name == "CumLogAddExp";
+    const bool rewrite = name == "QQMatmul" || name == "GatherQQMM" ||
+        name == "ToFP8" || name == "FromFP8" || name == "GroupedMM" ||
+        name == "SegmentedMM" || name == "CumLogAddExp";
     if (!rewrite && replaced.empty())
       continue;
     Arrays inputs = a.inputs();
@@ -135,7 +246,17 @@ Arrays normalize_trace(Arrays outputs) {
         changed = true;
       }
     }
-    if (name == "GroupedMM") {
+    if (name == "QQMatmul" || name == "GatherQQMM") {
+      auto product = qqmm(inputs, primitive, name == "GatherQQMM");
+      // The expansion itself can contain FP8 conversions. Never traverse
+      // the already normalized inputs of a large model a second time.
+      replaced.emplace(a.id(), normalize_subgraph({product}, inputs).front());
+    } else if (name == "ToFP8") {
+      replaced.emplace(a.id(), to_fp8(inputs.at(0), primitive.stream()));
+    } else if (name == "FromFP8") {
+      replaced.emplace(
+          a.id(), from_fp8(inputs.at(0), a.dtype(), primitive.stream()));
+    } else if (name == "GroupedMM") {
       replaced.emplace(a.id(), grouped_mm(inputs, primitive.stream()));
     } else if (name == "SegmentedMM") {
       replaced.emplace(a.id(), segmented_mm(inputs, primitive.stream()));
@@ -166,6 +287,12 @@ Arrays normalize_trace(Arrays outputs) {
       output = it->second;
   }
   return outputs;
+}
+
+} // namespace
+
+Arrays normalize_trace(Arrays outputs) {
+  return normalize_subgraph(std::move(outputs), {});
 }
 
 } // namespace mlx::onnx::detail
