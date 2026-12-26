@@ -470,13 +470,15 @@ void init_onnx(nb::module_& m) {
       [](const nb::callable& fun,
          const nb::args& args,
          bool shapeless,
+         int64_t opset,
          const nb::kwargs& kwargs) {
         return with_ir_exception_translation<nb::object>([&]() {
           auto [args_, kwargs_] = validate_and_extract_trace_inputs(
               args, kwargs, "[export_onnx_compatibility_report]");
           const auto report_json =
               mlx::onnx::export_onnx_compatibility_report_json(
-                  wrap_ir_callable(fun), args_, kwargs_, shapeless);
+                  wrap_ir_callable(fun), args_, kwargs_, shapeless,
+                  normalize_positive_integer(opset, "opset"));
           const auto report = OrderedJson::parse(report_json);
           return python_value_from_ordered_json(report);
         });
@@ -485,9 +487,10 @@ void init_onnx(nb::module_& m) {
       "args"_a,
       nb::kw_only(),
       "shapeless"_a = false,
+      "opset"_a = 18,
       "kwargs"_a,
       nb::sig(
-          "def export_onnx_compatibility_report(fun: Callable, *args, shapeless: bool = False, **kwargs) -> dict"));
+          "def export_onnx_compatibility_report(fun: Callable, *args, shapeless: bool = False, opset: int = 18, **kwargs) -> dict"));
 
   m.def(
       "export_onnx_json",
@@ -625,13 +628,16 @@ void init_onnx(nb::module_& m) {
 
   m.def(
       "ir_compatibility_report_json",
-      [](nb::handle ir_source) {
+      [](nb::handle ir_source, int64_t opset) {
         return with_ir_exception_translation<std::string>([&]() {
           const auto payload = parse_ir_source_payload(ir_source);
-          return mlx::onnx::ir_compatibility_report_json(payload.dump());
+          return mlx::onnx::ir_compatibility_report_payload(
+              payload, normalize_positive_integer(opset, "opset")).dump();
         });
       },
       "ir_source"_a,
+      nb::kw_only(),
+      "opset"_a = 18,
       nb::sig(
-          "def ir_compatibility_report_json(ir_source: Union[dict, list, tuple, str, PathLike]) -> str"));
+          "def ir_compatibility_report_json(ir_source: Union[dict, list, tuple, str, PathLike], *, opset: int = 18) -> str"));
 }

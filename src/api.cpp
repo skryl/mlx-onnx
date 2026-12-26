@@ -40,10 +40,10 @@ std::string ir_to_onnx_json_impl(
 }
 
 std::string ir_compatibility_report_json_impl(
-    const std::string& ir_json) {
+    const std::string& ir_json, int64_t opset) {
   const auto payload =
       parse_json_payload_from_string(ir_json, "graph ir json");
-  return ir_compatibility_report_payload(payload).dump();
+  return ir_compatibility_report_payload(payload, opset).dump();
 }
 
 OnnxBinaryArtifact build_onnx_binary_artifact_from_onnx_json_impl(
@@ -66,8 +66,13 @@ std::string ir_to_onnx_json(
 
 std::string ir_compatibility_report_json(
     const std::string& ir_json) {
+  return ir_compatibility_report_json(ir_json, 18);
+}
+
+std::string ir_compatibility_report_json(
+    const std::string& ir_json, int64_t opset) {
   return with_ir_api_error_tag<std::string>(
-      [&]() { return ir_compatibility_report_json_impl(ir_json); });
+      [&]() { return ir_compatibility_report_json_impl(ir_json, opset); });
 }
 
 OnnxBinaryArtifact build_onnx_binary_artifact_from_onnx_json(

@@ -505,10 +505,19 @@ std::string export_onnx_compatibility_report_json(
     const mx::Args& args,
     const mx::Kwargs& kwargs,
     bool shapeless) {
+  return export_onnx_compatibility_report_json(fun, args, kwargs, shapeless, 18);
+}
+
+std::string export_onnx_compatibility_report_json(
+    const IrCaptureFunction& fun,
+    const mx::Args& args,
+    const mx::Kwargs& kwargs,
+    bool shapeless,
+    int64_t opset) {
   return with_ir_api_error_tag<std::string>([&]() {
     const auto payload = export_ir_payload(
         fun, args, kwargs, shapeless, ConstantFormat::Metadata);
-    return ir_compatibility_report_payload(payload).dump();
+    return ir_compatibility_report_payload(payload, opset).dump();
   });
 }
 

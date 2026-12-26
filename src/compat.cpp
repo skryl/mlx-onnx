@@ -4,15 +4,31 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace mlx::onnx::detail {
 
+namespace {
+
+template <typename Map>
+void copy_facts(const Map& source, Map& target, const OrderedJson& tensors) {
+  for (const auto& name : tensors) {
+    if (auto it = source.find(name.get_ref<const std::string&>());
+        it != source.end()) {
+      target.insert_or_assign(it->first, it->second);
+    }
+  }
+}
+
+} // namespace
+
 OrderedJson ir_compatibility_report_payload_impl(
-    const OrderedJson& payload) {
-  // Simulate lowering node-by-node on cloned state. Successful probes commit
-  // inferred state so later nodes see realistic tensor facts.
-  OrderedJson probe_initializers = OrderedJson::array();
+    const OrderedJson& payload,
+    int64_t opset) {
+  if (opset <= 0) {
+    throw std::invalid_argument("[ir.compat] opset must be positive");
+  }
   auto probe_used_tensor_names = collect_payload_tensor_names(payload);
   auto probe_known_shapes = collect_known_tensor_shapes(payload);
   auto probe_known_dtypes = collect_known_tensor_dtypes(payload);
@@ -28,18 +44,25 @@ OrderedJson ir_compatibility_report_payload_impl(
 
     bool supported = false;
     std::optional<std::string> mapped;
+    std::string reason;
 
     try {
-      auto trial_initializers = probe_initializers;
-      auto trial_used_tensor_names = probe_used_tensor_names;
-      auto trial_known_shapes = probe_known_shapes;
-      auto trial_known_dtypes = probe_known_dtypes;
+      // Only node inputs and declared output constraints can be read by the
+      // lowering. Keep auxiliary metadata and initializers local instead of
+      // copying every previous tensor for each node in a large model.
+      auto trial_initializers = OrderedJson::array();
+      ShapeMap trial_known_shapes;
+      DtypeMap trial_known_dtypes;
+      for (const auto* key : {"inputs", "outputs"}) {
+        copy_facts(probe_known_shapes, trial_known_shapes, node.at(key));
+        copy_facts(probe_known_dtypes, trial_known_dtypes, node.at(key));
+      }
       LoweringContext trial_lowering{
           trial_initializers,
-          trial_used_tensor_names,
+          probe_used_tensor_names,
           trial_known_shapes,
           trial_known_dtypes,
-          18,
+          opset,
           &source_nodes};
 
       auto lowered = lower_onnx_node_default(node, index, trial_lowering);
@@ -50,12 +73,13 @@ OrderedJson ir_compatibility_report_payload_impl(
         mapped = onnx_op_type_for_node(node, false, &trial_known_shapes);
       }
 
-      probe_initializers = std::move(trial_initializers);
-      probe_used_tensor_names = std::move(trial_used_tensor_names);
-      probe_known_shapes = std::move(trial_known_shapes);
-      probe_known_dtypes = std::move(trial_known_dtypes);
+      // Commit only successful output facts. Failed probes must not leak
+      // partially inferred information to downstream nodes.
+      copy_facts(trial_known_shapes, probe_known_shapes, node.at("outputs"));
+      copy_facts(trial_known_dtypes, probe_known_dtypes, node.at("outputs"));
       supported = true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
+      reason = error.what();
       try {
         mapped = onnx_op_type_for_node(node, false, &probe_known_shapes);
       } catch (const std::exception&) {
@@ -72,6 +96,8 @@ OrderedJson ir_compatibility_report_payload_impl(
     } else {
       entry["onnx_op_type"] = nullptr;
     }
+    if (!supported)
+      entry["reason"] = std::move(reason);
     node_support.push_back(std::move(entry));
 
     if (!supported) {

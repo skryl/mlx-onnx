@@ -1,3 +1,5 @@
+import json
+
 import mlx.core as mx
 import mlx_onnx as ir
 import numpy as np
@@ -28,7 +30,16 @@ def test_float_views_require_bitcast(tmp_path):
     def f(x):
         return x.view(mx.int32), x.view(mx.uint8)
 
-    assert ir.export_onnx_compatibility_report(f, x)["unsupported_ops"] == ["View"]
+    before = ir.export_onnx_compatibility_report(f, x)
+    assert before["unsupported_ops"] == ["View"]
+    assert "opset 26" in before["nodes"][0]["reason"]
+    after = ir.export_onnx_compatibility_report(f, x, opset=26)
+    assert after["ready_for_stub_conversion"]
+    assert after == json.loads(
+        ir.ir_compatibility_report_json(ir.export_ir(f, x), opset=26)
+    )
+    with pytest.raises((ValueError, RuntimeError), match="opset"):
+        ir.export_onnx_compatibility_report(f, x, opset=0)
     path = tmp_path / "views.onnx"
     ir.export_onnx(path, f, x, opset=26)
     onnx.checker.check_model(path, full_check=True)

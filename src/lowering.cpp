@@ -6108,8 +6108,9 @@ OrderedJson ir_to_onnx_json_payload(
   return detail::ir_to_onnx_json_payload_impl(payload, opset, model_name);
 }
 
-OrderedJson ir_compatibility_report_payload(const OrderedJson& payload) {
-  return detail::ir_compatibility_report_payload_impl(payload);
+OrderedJson ir_compatibility_report_payload(
+    const OrderedJson& payload, int64_t opset) {
+  return detail::ir_compatibility_report_payload_impl(payload, opset);
 }
 
 OnnxBinaryArtifact build_onnx_binary_artifact_from_stub(

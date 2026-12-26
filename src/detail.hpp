@@ -65,7 +65,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
     size_t node_index,
     LoweringContext& lowering);
 OrderedJson ir_compatibility_report_payload_impl(
-    const OrderedJson& payload);
+    const OrderedJson& payload, int64_t opset);
 OnnxBinaryArtifact build_onnx_binary_artifact_from_stub_impl(
     const OrderedJson& onnx_stub,
     const OnnxBinaryWriteOptions& options);
