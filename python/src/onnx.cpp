@@ -431,9 +431,8 @@ void init_onnx(nb::module_& m) {
         return with_ir_exception_translation<nb::object>([&]() {
           auto [args_, kwargs_] = validate_and_extract_trace_inputs(
               args, kwargs, "[export_ir]");
-          const auto payload_json = mlx::onnx::export_ir_json(
+          const auto payload = mlx::onnx::export_ir_payload(
               wrap_ir_callable(fun), args_, kwargs_, shapeless);
-          const auto payload = OrderedJson::parse(payload_json);
           return python_value_from_ordered_json(payload);
         });
       },

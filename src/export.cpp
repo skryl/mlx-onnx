@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -56,8 +57,6 @@ OrderedJson capture_json_shape_from_mx_shape(const mx::Shape& shape) {
   return OrderedJson(shape);
 }
 
-enum class ConstantFormat { Json, Binary, Metadata };
-
 OrderedJson json_float(double value) {
   if (std::isnan(value)) {
     return "NaN";
@@ -86,10 +85,12 @@ OrderedJson capture_constant(const mx::array& source, ConstantFormat format) {
   if (format == ConstantFormat::Metadata) {
     return nullptr;
   }
-  auto array = mx::contiguous(source);
+  auto array = mx::contiguous(source, false, mx::Device::cpu);
+  if (format == ConstantFormat::Binary && array.dtype() == mx::bfloat16) {
+    // The ONNX representation of bfloat16 initializers is float32.
+    array = mx::astype(array, mx::float32, mx::Device::cpu);
+  }
   array.eval();
-  // The direct ONNX writer accepts raw weights. bfloat16 is promoted to
-  // float32 by the exporter, so it still needs numerical conversion.
   if (format == ConstantFormat::Binary &&
       std::endian::native == std::endian::little &&
       (array.dtype() == mx::float16 || array.dtype() == mx::float32 ||
@@ -255,12 +256,22 @@ const T* export_callback_field(
   return nullptr;
 }
 
+using Clock = std::chrono::steady_clock;
+
+double elapsed_ms(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+} // namespace
+
 OrderedJson export_ir_payload(
     const IrCaptureFunction& fun,
     const mx::Args& args,
     const mx::Kwargs& kwargs,
     bool shapeless,
-    ConstantFormat format = ConstantFormat::Json) {
+    ConstantFormat format,
+    IrCaptureStats* stats) {
+  const auto started = stats ? Clock::now() : Clock::time_point{};
   OrderedJson graph_inputs = OrderedJson::array();
   OrderedJson keyword_inputs = OrderedJson::array();
   OrderedJson graph_outputs = OrderedJson::array();
@@ -322,7 +333,13 @@ OrderedJson export_ir_payload(
               entry["name"] = name;
               entry["shape"] = capture_json_shape_from_mx_shape(arr.shape());
               entry["dtype"] = dtype_to_string(arr.dtype());
+              const auto before = stats ? Clock::now() : Clock::time_point{};
               entry["values"] = capture_constant(arr, format);
+              if (stats) {
+                stats->constant_elements += arr.size();
+                stats->constants_count++;
+                stats->constants_capture_ms += elapsed_ms(before);
+              }
               graph_constants.push_back(std::move(entry));
             }
           }
@@ -400,6 +417,9 @@ OrderedJson export_ir_payload(
       args,
       kwargs,
       shapeless);
+  if (stats) {
+    stats->export_function_ms += elapsed_ms(started);
+  }
 
   OrderedJson payload = OrderedJson::object();
   payload["ir_version"] = kGraphIrVersion;
@@ -411,6 +431,8 @@ OrderedJson export_ir_payload(
   payload["nodes"] = std::move(graph_nodes);
   return payload;
 }
+
+namespace {
 
 int64_t normalize_positive_integer(int64_t value, const char* label) {
   if (value <= 0) {
