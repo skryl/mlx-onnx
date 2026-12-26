@@ -68,11 +68,11 @@ else()
 endif()
 
 if(NOT TARGET nlohmann_json::nlohmann_json)
+  # Match bundled MLX's header-only dependency for external MLX builds too.
   FetchContent_Declare(
     nlohmann_json
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG v3.11.3
-    GIT_SHALLOW TRUE
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
     EXCLUDE_FROM_ALL)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
