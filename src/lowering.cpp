@@ -2612,8 +2612,9 @@ static void ensure_indices_input_is_int64(
     std::vector<std::string>& inputs,
     size_t indices_input_position,
     std::vector<OrderedJson>& pre_nodes,
-    LoweringContext& lowering) {
-  // ONNX Gather/GatherElements consume integer indices; normalize to int64.
+    LoweringContext& lowering,
+    bool allow_int32 = true) {
+  // GatherND requires int64. Gather and GatherElements also accept int32.
   auto& known_shapes = lowering.known_shapes;
   auto& known_dtypes = lowering.known_dtypes;
   auto& used_tensor_names = lowering.used_tensor_names;
@@ -2621,8 +2622,8 @@ static void ensure_indices_input_is_int64(
   auto indices_input = inputs.at(indices_input_position);
   const auto indices_dtype =
       canonical_dtype(known_dtype_for(known_dtypes, indices_input));
-  if (!indices_dtype.has_value() || indices_dtype.value() == "int32" ||
-      indices_dtype.value() == "int64") {
+  if ((!indices_dtype && allow_int32) || indices_dtype == "int64" ||
+      (allow_int32 && indices_dtype == "int32")) {
     return;
   }
 
@@ -2664,12 +2665,16 @@ static std::vector<OrderedJson> lower_onnx_arange_node(
   OrderedJson tensor = OrderedJson::object();
   tensor["name"] = outputs.at(0);
   tensor["shape"] = json_from_int_vector({static_cast<int64_t>(values.size())});
-  tensor["dtype"] = parsed.dtype;
+  auto dtype = known_dtype_for(lowering.known_dtypes, outputs[0]).value_or(parsed.dtype);
+  if (arguments.size() > 3 && arguments[3].is_string()) {
+    dtype = onnx_effective_dtype(arguments[3].get<std::string>());
+  }
+  tensor["dtype"] = dtype;
   tensor["values"] = values;
 
   lowering.initializers.push_back(onnx_initializer_info(tensor));
   lowering.known_shapes[outputs.at(0)] = {static_cast<int64_t>(values.size())};
-  lowering.known_dtypes[outputs.at(0)] = parsed.dtype;
+  lowering.known_dtypes[outputs.at(0)] = dtype;
   return {};
 }
 
@@ -2921,15 +2926,15 @@ std::vector<OrderedJson> lower_onnx_node_default(
     lower_random_bits(graph);
     return std::move(graph.nodes);
   }
-  if (lower_math(graph) || lower_indexing(graph)) {
+  if (lower_math(graph) || lower_indexing(graph) || lower_scatter_or_slice(graph)) {
     return std::move(graph.nodes);
   }
-  const auto op = std::move(parsed_node.op);
-  const auto op_type = std::move(parsed_node.op_type);
-  auto inputs = std::move(parsed_node.inputs);
-  auto outputs = std::move(parsed_node.outputs);
-  OrderedJson attributes = std::move(parsed_node.attributes);
-  const OrderedJson arguments = std::move(parsed_node.arguments);
+  const auto& op = parsed_node.op;
+  const auto& op_type = parsed_node.op_type;
+  auto& inputs = parsed_node.inputs;
+  const auto& outputs = parsed_node.outputs;
+  auto& attributes = parsed_node.attributes;
+  const auto& arguments = parsed_node.arguments;
 
   std::optional<Shape> inferred_output_shape;
   std::optional<std::string> inferred_output_dtype;
@@ -4277,10 +4282,27 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inferred_output_shape = known_shape_for(known_shapes, inputs[0]);
     inferred_output_dtype = target_dtype;
   } else if (op == "Reshape") {
-    const auto shape = integer_vector_argument(arguments, "Reshape");
+    auto shape = integer_vector_argument(arguments, "Reshape");
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
+      attributes["allowzero"] = 1;
+    }
     const auto shape_name = append_aux_int64_initializer(
         initializers, used_tensor_names, node_index, "shape", shape);
     inputs.push_back(shape_name);
+    // Leave -1 in the ONNX tensor, but propagate the inferred dimension.
+    const auto missing = std::find(shape.begin(), shape.end(), -1);
+    if (missing != shape.end()) {
+      const auto source = known_shape_for(known_shapes, inputs.at(0));
+      if (source && std::find(source->begin(), source->end(), -1) == source->end()) {
+        *missing = 1;
+        const auto known_size = tensor_size_from_shape(shape);
+        const auto size = tensor_size_from_shape(*source);
+        if (known_size <= 0 || size % known_size != 0) {
+          throw std::runtime_error("[ir.lowering] unsupported Reshape dimensions");
+        }
+        *missing = size / known_size;
+      }
+    }
     inferred_output_shape = shape;
     inferred_output_dtype = known_dtype_for(known_dtypes, inputs[0]);
   } else if (
@@ -4417,7 +4439,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
             inputs,
             input_position,
             lowered,
-            lowering);
+            lowering,
+            /*allow_int32=*/false);
       }
 
       const auto& axes = gather_state->axes;
@@ -5188,6 +5211,14 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inferred_output_dtype = output_dtype.has_value()
         ? output_dtype
         : known_dtype_for(known_dtypes, inputs[0]);
+    if (inferred_output_dtype && is_integer_dtype(*inferred_output_dtype) &&
+        *inferred_output_dtype != "int32" && *inferred_output_dtype != "int64") {
+      const auto wide = graph.cast(inputs[0], "int64");
+      const auto sum = graph.apply("CumSum", {wide, axis_name}, attributes);
+      graph.output(graph.cast(sum, *inferred_output_dtype),
+                   inferred_output_shape.value(), *inferred_output_dtype);
+      return std::move(graph.nodes);
+    }
   }
 
   if (op == "Slice") {

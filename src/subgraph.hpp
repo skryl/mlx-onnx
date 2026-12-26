@@ -82,5 +82,6 @@ class Subgraph {
 void lower_random_bits(Subgraph& graph);
 bool lower_math(Subgraph& graph);
 bool lower_indexing(Subgraph& graph);
+bool lower_scatter_or_slice(Subgraph& graph);
 
 } // namespace mlx::onnx::detail

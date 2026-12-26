@@ -388,6 +388,10 @@ OrderedJson export_ir_payload(
           node["inputs"].erase(node["inputs"].begin() + 1, node["inputs"].end());
           node_arguments = OrderedJson::array({capture_json_shape_from_mx_shape(shape)});
         }
+        // Arange stores three doubles regardless of the actual array dtype.
+        if (*op_name == "Arange" && node_output_infos && node_output_infos->size() == 1) {
+          node_arguments.push_back(dtype_to_string(std::get<2>(node_output_infos->front())));
+        }
         node["arguments"] = std::move(node_arguments);
 
         graph_nodes.push_back(std::move(node));
