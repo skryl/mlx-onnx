@@ -1,7 +1,8 @@
 # C++ Interface
 
-The standalone library exports the IR/ONNX API consumed by Python bindings
-through `include/mlx/ir.hpp` under `mlx::onnx`:
+The [public header](../include/mlx/ir.hpp) declares the following functions
+in `mlx::onnx`. See [the build instructions](../README.md#consuming-from-cmake)
+for a C++20 application using MLX 0.33.0.
 
 - `export_ir_json`
 - `export_onnx_compatibility_report_json`
@@ -14,37 +15,35 @@ through `include/mlx/ir.hpp` under `mlx::onnx`:
 - `write_onnx_binary_artifact_to_path`
 - `ir_is_unsupported_error_message`
 
-`namespace`: `mlx::onnx` in `include/mlx/ir.hpp`
-
-Shared types:
+## Shared types
 
 - `using IrCaptureFunction = std::function<std::vector<mlx::core::array>(const mlx::core::Args&, const mlx::core::Kwargs&)>;`
 - `struct OnnxBinaryWriteOptions { bool external_data; std::string external_data_file; int64_t external_data_size_threshold; };`
-  Defaults: `external_data=false`, `external_data_file="weights.bin"`, `external_data_size_threshold=1024`.
+  The defaults are `external_data=false`, `external_data_file="weights.bin"` and `external_data_size_threshold=1024`.
 - `struct OnnxBinaryArtifact { std::string model_bytes; std::string external_data_bytes; bool has_external_data; };`
 
-Function signatures and semantics:
+## Function signatures
 
 - `std::string ir_to_onnx_json(const std::string& ir_json, int64_t opset, const std::string& model_name)`
-  Input: IR JSON payload as string, ONNX opset (must be positive), model name (must be non-empty).
+  Supply the IR JSON, a positive ONNX opset and a nonempty model name.
   Returns ONNX JSON string.
 
 - `std::string ir_to_onnx(const std::string& target_path, const std::string& ir_json, int64_t opset, const std::string& model_name, const OnnxBinaryWriteOptions& options)`
   Same IR/metadata inputs as above plus output path and write options.
   Returns the written ONNX artifact path.
 
-- `std::string ir_compatibility_report_json(const std::string& ir_json)`
-  Input: IR JSON string.
-  Returns compatibility report JSON string.
+- `std::string ir_compatibility_report_json(const std::string& ir_json, int64_t opset)`
+  Returns a JSON report for the requested ONNX opset. The overload without
+  `opset` checks opset 18. Unsupported entries in `nodes` include a `reason`.
 
 - `std::string export_ir_json(const IrCaptureFunction& fun, const mlx::core::Args& args, const mlx::core::Kwargs& kwargs, bool shapeless)`
-  Inputs: captured function and concrete positional/keyword tracing inputs.
-  `shapeless=true` allows shape-agnostic tracing behavior in supported paths.
+  Supply a callable and concrete positional and keyword inputs.
+  `shapeless=true` enables MLX shapeless tracing where supported. ONNX input dimensions remain concrete.
   Returns traced MLX IR JSON string.
 
-- `std::string export_onnx_compatibility_report_json(const IrCaptureFunction& fun, const mlx::core::Args& args, const mlx::core::Kwargs& kwargs, bool shapeless)`
-  Same function/input contract as `export_ir_json`.
-  Returns compatibility report JSON string.
+- `std::string export_onnx_compatibility_report_json(const IrCaptureFunction& fun, const mlx::core::Args& args, const mlx::core::Kwargs& kwargs, bool shapeless, int64_t opset)`
+  Checks the callable directly with metadata-only capture. The overload
+  without `opset` checks opset 18. Use the same opset when writing the model.
 
 - `std::string export_onnx_json(const IrCaptureFunction& fun, const mlx::core::Args& args, const mlx::core::Kwargs& kwargs, bool shapeless, int64_t opset, const std::string& model_name)`
   Traces and directly emits ONNX JSON.
@@ -55,7 +54,7 @@ Function signatures and semantics:
   Returns the written ONNX artifact path.
 
 - `OnnxBinaryArtifact build_onnx_binary_artifact_from_onnx_json(const std::string& onnx_json, const OnnxBinaryWriteOptions& options)`
-  Input: ONNX JSON text and write options.
+  Supply the ONNX JSON text and write options.
   Returns `OnnxBinaryArtifact` containing serialized model bytes and optional external tensor bytes.
 
 - `std::string write_onnx_binary_artifact_to_path(const std::string& target_path, const OnnxBinaryArtifact& artifact, const OnnxBinaryWriteOptions& options)`
