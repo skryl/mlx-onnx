@@ -1,12 +1,7 @@
-name: GPU tests
+name: Metal GPU tests
 
 on:
   workflow_dispatch:
-    inputs:
-      runners:
-        description: 'JSON array of Metal or CUDA runner labels'
-        required: false
-        type: string
   push:
     branches: ['update/**']
     paths: ['.github/workflows/gpu.yml']
@@ -15,37 +10,24 @@ permissions:
   contents: read
 
 jobs:
-  gpu:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(inputs.runners || vars.MLX_GPU_RUNNERS || '["macos-15", "ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.runner }}
+  metal:
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 3
-      OPENBLAS_NUM_THREADS: 1
     steps:
-      - name: Verify hardware before building MLX
-        shell: bash
+      - name: Verify Metal before building MLX
         run: |
-          set -euo pipefail
-          uname -sm
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            if ! swift -e 'import Metal; import Foundation; guard let d = MTLCreateSystemDefaultDevice() else { exit(1) }; print(d.name)'; then
-              echo "::error::No Metal device on this runner. GPU tests did not run."
-              exit 1
-            fi
-            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
-          else
-            if ! nvidia-smi --query-gpu=name,driver_version --format=csv; then
-              echo "::error::No NVIDIA device on this runner. GPU tests did not run."
-              exit 1
-            fi
-            nvcc --version
-            echo "MLX_BUILD_CUDA=ON" >> "$GITHUB_ENV"
-            echo "CMAKE_ARGS=-DMLX_BUILD_CUDA=ON" >> "$GITHUB_ENV"
-          fi
+          swift - <<'SWIFT'
+          import Foundation
+          import Metal
+          guard let device = MTLCreateSystemDefaultDevice() else {
+            print("::error::Metal is unavailable. GPU tests did not run.")
+            exit(1)
+          }
+          print("Metal device", device.name)
+          SWIFT
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
 
       - uses: actions/checkout@v6
         with:
@@ -57,25 +39,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install build dependencies
-        run: |
-          python -m pip install 'cmake>=3.25,<4' ninja
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y build-essential libopenblas-dev liblapacke-dev
-          fi
+        run: python -m pip install 'cmake>=3.25,<4' ninja
 
       - name: Install the exporter and its matching MLX build
         run: python -m pip install '.[test]'
 
-      - name: Run ONNX example and fast kernel tests on the GPU
-        run: |
-          python - <<'PY'
-          import mlx.core as mx
-          import pytest
-          if not mx.is_available(mx.gpu):
-              raise RuntimeError("The installed MLX build cannot use the GPU")
-          mx.set_default_device(mx.gpu)
-          print(mx.device_info(), flush=True)
-          assert mx.arange(4, dtype=mx.float32, stream=mx.gpu).sum().item() == 6
-          raise SystemExit(pytest.main(["-v", "-rs", "python/tests/test_examples.py", "python/tests/unit/test_fast.py"]))
-          PY
+      - name: Test example exports, fast kernels and quantized operations on Metal
+        run: python -m invoke test --device gpu
