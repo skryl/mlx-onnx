@@ -2872,6 +2872,17 @@ static std::vector<OrderedJson> lower_onnx_convolution_node(
           OrderedJson::object({{"perm", json_from_int_vector(output_perm)}}))};
 }
 
+// ArgMin and ArgMax require a signed integer on some execution providers.
+// Flip the sign bit before casting uint64 so comparisons preserve its order.
+static std::string integer_order_key(Subgraph& graph) {
+  if (graph.dtype() == "uint64") {
+    const auto high = graph.scalar("uint64", uint64_t{1} << 63);
+    return graph.cast(
+        graph.apply("BitwiseXor", {graph.node.inputs[0], high}), "int64");
+  }
+  return graph.input_as(0, "int64");
+}
+
 std::vector<OrderedJson> lower_onnx_node_default(
     const OrderedJson& node,
     size_t node_index,
@@ -3037,6 +3048,11 @@ std::vector<OrderedJson> lower_onnx_node_default(
         throw std::runtime_error(out.str());
       }
 
+      // Widen 16-bit operands to a portable BitShift type. The final
+      // cast restores the original width after sign propagation.
+      if (shift_compute_dtype == "uint16") {
+        shift_compute_dtype = "uint32";
+      }
       const auto shape = infer_elementwise_output_shape(graph.shape(), graph.shape(1));
       if (!shape) {
         graph.unsupported("incompatible shift operand shapes");
@@ -4070,12 +4086,37 @@ std::vector<OrderedJson> lower_onnx_node_default(
         ? normalized_integer_scalar(arguments.at(0), "Reduce code")
         : 0;
     const auto axes = reduce_axes_from_arguments(arguments);
-    const auto axes_name = append_aux_int64_initializer(
-        initializers, used_tensor_names, node_index, "axes", axes);
-
     inferred_output_shape = infer_reduce_keepdims_shape(
         known_shape_for(known_shapes, inputs.front()), axes);
     inferred_output_dtype = known_dtype_for(known_dtypes, inputs.front());
+
+    if ((reduce_code == 4 || reduce_code == 5) && inferred_output_shape &&
+        (inferred_output_dtype == "uint32" ||
+         inferred_output_dtype == "int64" ||
+         inferred_output_dtype == "uint64")) {
+      // ORT through 1.31 can compare the low word of int64 as signed
+      // during ReduceMin/Max. ArgMin/Max compare full-width values.
+      auto key = integer_order_key(graph);
+      auto value = inputs.front();
+      for (const auto axis : axes) {
+        const auto index = graph.apply(
+            reduce_code == 4 ? "ArgMin" : "ArgMax",
+            {key},
+            {{"axis", axis}, {"keepdims", 1}});
+        const auto gather = [&](const std::string& data) {
+          return graph.apply("GatherElements", {data, index}, {{"axis", axis}});
+        };
+        value = gather(value);
+        if (axis != axes.back()) {
+          key = *inferred_output_dtype == "int64" ? value : gather(key);
+        }
+      }
+      graph.output(value, *inferred_output_shape, *inferred_output_dtype);
+      return std::move(graph.nodes);
+    }
+
+    const auto axes_name = append_aux_int64_initializer(
+        initializers, used_tensor_names, node_index, "axes", axes);
 
     if (reduce_code == 0 || reduce_code == 1) {
       const auto cast_bool_out =
@@ -4133,26 +4174,14 @@ std::vector<OrderedJson> lower_onnx_node_default(
       // Runtime lacks unsigned reduction kernels, so accumulate in int64.
       const auto& input = *inferred_output_dtype;
       const bool arithmetic = reduce_code == 2 || reduce_code == 3;
-      if (!arithmetic && input == "uint64") {
-        // Bias unsigned ordering into int64 for the signed extrema kernels.
-        const auto high = graph.scalar(input, uint64_t{1} << 63);
-        const auto biased = graph.apply("BitwiseXor", {inputs[0], high});
-        const auto result = graph.apply(
-            op_type, {graph.cast(biased, "int64"), axes_name}, {{"keepdims", 1}});
-        graph.output(
-            graph.apply("BitwiseXor", {graph.cast(result, input), high}),
-            *inferred_output_shape, input);
-        return std::move(graph.nodes);
-      } else {
-        std::string target = input;
-        if (arithmetic && input != "uint64") {
-          target = input.starts_with("uint") ? "uint32" : "int32";
-        }
-        const auto result = graph.apply(
-            op_type, {graph.input_as(0, "int64"), axes_name}, {{"keepdims", 1}});
-        graph.output(graph.cast(result, target), *inferred_output_shape, target);
-        return std::move(graph.nodes);
+      std::string target = input;
+      if (arithmetic && input != "uint64") {
+        target = input.starts_with("uint") ? "uint32" : "int32";
       }
+      const auto result = graph.apply(
+          op_type, {graph.input_as(0, "int64"), axes_name}, {{"keepdims", 1}});
+      graph.output(graph.cast(result, target), *inferred_output_shape, target);
+      return std::move(graph.nodes);
     }
     inputs.push_back(axes_name);
     attributes["keepdims"] = 1;
@@ -4193,12 +4222,28 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
 
+    if ((op == "Minimum" || op == "Maximum") && promoted_dtype == "int64" &&
+        lhs_dtype && rhs_dtype) {
+      // Some older ORT versions compare the low word of int64 as signed.
+      const auto a = graph.input_as(0, "int64");
+      const auto b = graph.input_as(1, "int64");
+      const auto take_a =
+          graph.apply(op == "Minimum" ? "Less" : "Greater", {a, b});
+      graph.emit("Where", {take_a, a, b}, outputs);
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          known_shape_for(known_shapes, inputs[1]));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return std::move(graph.nodes);
+    }
+
     // ONNX Pow and the CPU Min/Max kernels exclude narrow integers.
     // int64 preserves every value of these types, including uint32.
     if ((op == "Minimum" || op == "Maximum" || op == "Power") &&
         (promoted_dtype == "int8" || promoted_dtype == "uint8" ||
          promoted_dtype == "int16" || promoted_dtype == "uint16" ||
-         promoted_dtype == "uint32")) {
+         (op == "Power" && promoted_dtype == "uint32"))) {
       auto [widened, nodes] = cast_inputs_to_dtype(
           node_index, op, inputs, "int64", known_shapes, known_dtypes,
           used_tensor_names);
@@ -5419,19 +5464,15 @@ std::vector<OrderedJson> lower_onnx_node_default(
       }
     }
 
-    return {
-        build_onnx_node_spec(
-            "node_" + std::to_string(node_index) + "_" + arg_op.value(),
-            arg_op.value(),
-            inputs,
-            {arg_output},
-            OrderedJson::object({{"axis", arg_axis}, {"keepdims", 1}})),
-        build_onnx_node_spec(
-            "node_" + std::to_string(node_index) + "_CastUint32",
-            "Cast",
-            {arg_output},
-            outputs,
-            OrderedJson::object({{"to", "UINT32"}}))};
+    const auto input_dtype = known_dtype_for(known_dtypes, inputs[0]);
+    const auto data = input_dtype &&
+            (is_integer_dtype(*input_dtype) || *input_dtype == "bool")
+        ? integer_order_key(graph)
+        : inputs.front();
+    graph.emit(
+        *arg_op, {data}, {arg_output}, {{"axis", arg_axis}, {"keepdims", 1}});
+    graph.emit("Cast", {arg_output}, outputs, {{"to", "UINT32"}});
+    return std::move(graph.nodes);
   }
 
   if (op == "AsStrided") {
@@ -5615,6 +5656,31 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto lhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[2]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
+
+    // Older CPU execution providers lack Where for these integer types.
+    // Selecting in int64 and casting back preserves every bit, including
+    // the high bit of uint64, because no arithmetic is performed.
+    if (lhs_dtype && rhs_dtype &&
+        (promoted_dtype == "int8" || promoted_dtype == "int16" ||
+         promoted_dtype == "uint16" || promoted_dtype == "uint32" ||
+         promoted_dtype == "uint64")) {
+      const auto selected = graph.apply(
+          "Where",
+          {inputs[0], graph.input_as(1, "int64"), graph.input_as(2, "int64")});
+      graph.emit(
+          "Cast",
+          {selected},
+          outputs,
+          {{"to", onnx_dtype_symbol(*promoted_dtype)}});
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          infer_elementwise_output_shape(
+              known_shape_for(known_shapes, inputs[1]),
+              known_shape_for(known_shapes, inputs[2])));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return std::move(graph.nodes);
+    }
 
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,

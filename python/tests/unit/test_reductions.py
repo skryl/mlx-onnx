@@ -1,4 +1,5 @@
 import mlx.core as mx
+import numpy as np
 import pytest
 from _runtime import assert_export
 
@@ -28,6 +29,43 @@ def test_cumulative_reductions(tmp_path, dtype, reverse, inclusive):
 
     x = mx.array([[3, 0, 1, 3, 5], [1, 2, 5, 1, 6]], dtype=dtype)
     assert_export(tmp_path, f, x)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [mx.int8, mx.uint8, mx.int16, mx.uint16, mx.int32, mx.uint32, mx.int64, mx.uint64],
+)
+def test_integer_selection_and_extrema(tmp_path, dtype):
+    def f(x, mask):
+        a, b = x[0], x[1]
+        return (
+            mx.where(mask, a, b),
+            mx.minimum(a, b),
+            mx.maximum(a, b),
+            mx.min(x),
+            mx.max(x),
+            mx.min(x, axis=0),
+            mx.max(x, axis=1),
+            mx.argmin(x, axis=0),
+            mx.argmax(x, axis=1),
+            mx.cummin(x, axis=-1, inclusive=False),
+            mx.cummax(x, axis=-1),
+            mx.cummax(x, axis=0, reverse=True, inclusive=False),
+        )
+
+    limits = mx.iinfo(dtype)
+    # Include low words that cross the signed 32-bit boundary, as well as
+    # full-width endpoints and ties. Avoid Python's default int32 inference.
+    lo, hi = limits.min, limits.max
+    word = min(hi, 2**32 - 1)
+    x = mx.array(
+        np.array(
+            [[word - 3, word, word - 1, 1, lo, hi], [0, 10, word, 0, lo + 1, hi]],
+            dtype=np.int64 if lo < 0 else np.uint64,
+        ),
+        dtype,
+    )
+    assert_export(tmp_path, f, x, mx.array([[True], [False]]))
 
 
 @pytest.mark.parametrize("length", [1, 5, 8])

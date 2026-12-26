@@ -71,7 +71,9 @@ void lower_scan(Subgraph& graph) {
   }
   const std::string dtype = boolean && mode == Mode::Sum ? "int32" : input;
   auto compute = dtype;
-  if (is_integer_dtype(dtype) && dtype != "int32" && dtype != "int64" &&
+  const bool extrema = mode == Mode::Min || mode == Mode::Max;
+  if (!(extrema && dtype == "uint32") && is_integer_dtype(dtype) &&
+      dtype != "int32" && dtype != "int64" &&
       (dtype != "uint64" || mode == Mode::Sum)) {
     compute = "int64";
   }
@@ -120,9 +122,17 @@ void lower_scan(Subgraph& graph) {
       const auto op = mode == Mode::Max ? (boolean ? "Or" : "Max")
           : mode == Mode::Min           ? (boolean ? "And" : "Min")
                                         : (boolean ? "And" : "Mul");
-      const auto rest = mode == Mode::LogAddExp
-          ? logaddexp(graph, left, right, dtype)
-          : graph.apply(op, {left, right});
+      std::string rest;
+      if (mode == Mode::LogAddExp) {
+        rest = logaddexp(graph, left, right, dtype);
+      } else if (extrema && dtype == "int64") {
+        // Older ORT Min and Max kernels can misorder the low 32 bits.
+        const auto take_left =
+            graph.apply(mode == Mode::Min ? "Less" : "Greater", {left, right});
+        rest = graph.apply("Where", {take_left, left, right});
+      } else {
+        rest = graph.apply(op, {left, right});
+      }
       value = concat(edge, rest);
     }
   }

@@ -52,10 +52,15 @@ void lower_view(Subgraph& graph) {
     Shape shifts;
     for (int i = 0; i < ratio; ++i)
       shifts.push_back(i * dst_bits);
+    // ONNX Runtime before 1.32 lacks a uint16 BitShift kernel.
+    const auto shift_type = src_bits == 16 ? "uint32" : src_unsigned;
+    if (src_bits == 16) {
+      bits = graph.cast(bits, shift_type);
+    }
     const auto words = graph.apply("Unsqueeze", {bits, graph.ints({-1})});
     const auto bytes = graph.apply(
         "BitShift",
-        {words, graph.constant(src_unsigned, {ratio}, shifts)},
+        {words, graph.constant(shift_type, {ratio}, shifts)},
         {{"direction", "RIGHT"}});
     shape.back() *= ratio;
     bits = graph.apply(
