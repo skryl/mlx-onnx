@@ -205,12 +205,13 @@ void lower_sort(Subgraph& graph) {
         indices ? "uint32" : dtype);
     return;
   }
-  std::string keys = source;
+  std::string keys = source, nan, infinity;
   if (is_floating_dtype(dtype)) {
     const auto compute = dtype == "float16" ? "float32" : dtype;
     keys = graph.input_as(0, compute);
-    const auto nan = graph.apply("IsNaN", {keys});
-    keys = graph.apply("Where", {nan, graph.scalar(compute, "Infinity"), keys});
+    nan = graph.apply("IsNaN", {keys});
+    infinity = graph.scalar(compute, "Infinity");
+    keys = graph.apply("Where", {nan, infinity, keys});
   } else if (dtype == "uint64") {
     // Flipping the top bit makes unsigned ordering match signed ordering.
     const auto high = graph.scalar(dtype, uint64_t{1} << 63);
@@ -218,12 +219,42 @@ void lower_sort(Subgraph& graph) {
   } else {
     keys = graph.input_as(0, "int64");
   }
-  const auto order = graph.aux("order");
-  graph.emit(
-      "TopK",
-      {keys, graph.ints({shape[axis]})},
-      {graph.aux("sorted"), order},
-      {{"axis", axis}, {"largest", 0}, {"sorted", prefix ? 0 : 1}});
+  const auto k = graph.ints({shape[axis]});
+  const auto select = [&](const std::string& values) {
+    const auto index = graph.aux("order");
+    graph.emit(
+        "TopK",
+        {values, k},
+        {graph.aux("sorted"), index},
+        {{"axis", axis}, {"largest", 0}, {"sorted", prefix ? 0 : 1}});
+    return index;
+  };
+  auto order = select(keys);
+  if (!nan.empty()) {
+    // MLX places NaNs strictly after +infinity. TopK breaks ties by source
+    // index, so a stable second pass separates the two without losing bits.
+    const auto zero = graph.scalar("float32", 0);
+    const auto one = graph.scalar("float32", 1);
+    const auto flags = graph.apply("Where", {nan, one, zero});
+    const auto selected =
+        graph.apply("GatherElements", {flags, order}, {{"axis", axis}});
+    if (prefix) {
+      // When any selected value is NaN, all finite values fit in k. Reselect
+      // by category to include any +infinities left outside the prefix.
+      const auto high = graph.apply("Equal", {keys, infinity});
+      const auto category =
+          graph.apply("Add", {flags, graph.apply("Where", {high, one, zero})});
+      const auto any_nan = graph.context.opset >= 18
+          ? graph.apply("ReduceMax", {selected, graph.ints({axis})})
+          : graph.apply("ReduceMax", {selected}, {{"axes", {axis}}});
+      order = graph.apply(
+          "Where",
+          {graph.apply("Greater", {any_nan, zero}), select(category), order});
+    } else {
+      order = graph.apply(
+          "GatherElements", {order, select(selected)}, {{"axis", axis}});
+    }
+  }
   if (indices) {
     graph.output(graph.cast(order, "uint32"), shape, "uint32");
   } else {

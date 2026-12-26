@@ -79,9 +79,20 @@ def test_sort_and_stable_indices(tmp_path, axis, dtype):
     assert_export(tmp_path, lambda a: (mx.sort(a, axis), mx.argsort(a, axis)), x)
 
 
-def test_sort_nan(tmp_path):
-    x = mx.array([3.0, float("nan"), 1, 1, -2])
+@pytest.mark.parametrize("dtype", [mx.float16, mx.float32, mx.float64])
+def test_sort_nan(tmp_path, dtype):
+    x = mx.array([3, np.nan, 1, 1, -2, np.inf, -np.inf, np.nan, np.inf], dtype)
     assert_export(tmp_path, lambda a: (mx.sort(a), mx.argsort(a)), x)
+
+
+def test_partition_prefix_orders_nan_after_positive_infinity(tmp_path):
+    x = mx.array([[np.nan, 4, np.inf, 1], [5, 1, -3, 7], [np.nan, 1, np.nan, 0]])
+
+    def route(a):
+        indices = mx.argpartition(a, 2, axis=1)[:, :3]
+        return mx.sort(mx.take_along_axis(a, indices, axis=1), axis=1)
+
+    assert_export(tmp_path, route, x, reference=lambda a: mx.sort(a, axis=1)[:, :3])
 
 
 def test_partition_preserves_all_values_and_indices(tmp_path):
