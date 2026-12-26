@@ -4309,6 +4309,10 @@ std::vector<OrderedJson> lower_onnx_node_default(
       if (inferred_output_dtype.has_value()) {
         known_dtypes[sqrt_output] = inferred_output_dtype.value();
       }
+      // This rewrite returns before the general output metadata update.
+      // Consumers of rsqrt need facts for the reciprocal as well.
+      assign_known_shape_if_present(known_shapes, outputs, inferred_output_shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, inferred_output_dtype);
 
       return {
           build_onnx_node_spec(

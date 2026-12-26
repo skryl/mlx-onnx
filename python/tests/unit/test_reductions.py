@@ -99,6 +99,18 @@ def test_logaddexp_infinities(tmp_path):
     assert_export(tmp_path, mx.logaddexp, x, y)
 
 
+def test_reciprocal_sqrt_preserves_shape_for_softplus_projection(tmp_path):
+    # A recurrent time-step projection normalizes before the linear layer.
+    # LogAddExp needs the shape of the Gemm result to check broadcasting.
+    def f(x, w, b):
+        norm = mx.rsqrt(mx.square(x) + 0.05)
+        return mx.logaddexp(mx.addmm(b, x * norm, w), 0.0)
+
+    x = mx.array([[0.7, -0.2], [1.0, 3.2]])
+    w = mx.arange(6, dtype=mx.float32).reshape(2, 3)
+    assert_export(tmp_path, f, x, w, mx.array([1.0, 2.0, 3.0]))
+
+
 @pytest.mark.parametrize("same", [True, False])
 def test_equality_with_nan(tmp_path, same):
     x = mx.array([float("nan"), 1.0])
