@@ -3,11 +3,10 @@
 import json
 
 import mlx.core as mx
+import mlx_onnx as ir
 import numpy as np
 import onnx
 import onnxruntime as ort
-
-import mlx_onnx as ir
 
 
 def assert_export(
@@ -45,8 +44,8 @@ def assert_export(
             str(path), options, providers=["CPUExecutionProvider"]
         )
         outputs = session.run(None, inputs)
-        for reference, result in zip(expected, outputs, strict=True):
-            reference = np.asarray(reference)
+        for expected_value, result in zip(expected, outputs, strict=True):
+            reference = np.asarray(expected_value)
             assert result.dtype == reference.dtype
             assert result.shape == reference.shape
             if reference.dtype.kind in "biu":

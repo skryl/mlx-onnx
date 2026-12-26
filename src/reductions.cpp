@@ -18,7 +18,7 @@ std::string logaddexp(
   const auto log =
       graph.apply("Log", {graph.apply("Add", {exp, graph.scalar(dtype, 1)})});
   const auto sum = graph.apply("Add", {maximum, log});
-  return graph.apply("Where", {graph.apply("IsInf", {maximum}), maximum, sum});
+  return graph.apply("Where", {graph.is_inf(maximum, dtype), maximum, sum});
 }
 
 enum class Mode { Max, Min, Sum, Prod, LogAddExp };

@@ -79,6 +79,7 @@ endif()
 add_library(
   mlx_onnx
   src/export.cpp
+  src/trace.cpp
   src/api.cpp
   src/compat.cpp
   src/io.cpp

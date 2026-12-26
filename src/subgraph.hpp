@@ -54,6 +54,7 @@ class Subgraph {
   void check_arity(size_t inputs, size_t outputs = 1) const;
   const Shape& shape(size_t input = 0) const;
   const std::string& dtype(size_t input = 0) const;
+  std::string is_inf(const std::string& value, const std::string& dtype);
   std::string aux(const std::string& label);
   std::string constant(
       const std::string& dtype,

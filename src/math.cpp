@@ -127,7 +127,7 @@ void lower_log(Subgraph& graph) {
     const auto corrected = graph.apply("Mul", {log_sum, scale});
     const auto small =
         graph.apply("Where", {graph.apply("Equal", {sum, one}), x, corrected});
-    result = graph.apply("Where", {graph.apply("IsInf", {x}), log_sum, small});
+    result = graph.apply("Where", {graph.is_inf(x, dtype), log_sum, small});
   } else {
     const auto& args = graph.node.arguments;
     const auto base = normalized_integer_scalar(args.at(0), "Log base");
@@ -159,8 +159,8 @@ void lower_atan2(Subgraph& graph) {
   const auto both_zero = graph.apply(
       "And",
       {graph.apply("Equal", {ax, zero}), graph.apply("Equal", {ay, zero})});
-  const auto both_inf = graph.apply(
-      "And", {graph.apply("IsInf", {ax}), graph.apply("IsInf", {ay})});
+  const auto both_inf =
+      graph.apply("And", {graph.is_inf(ax, dtype), graph.is_inf(ay, dtype)});
   const auto ratio =
       graph.apply("Where", {both_inf, one, graph.apply("Div", {ay, ax})});
   const auto angle =

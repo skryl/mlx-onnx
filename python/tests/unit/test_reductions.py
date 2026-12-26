@@ -1,6 +1,5 @@
 import mlx.core as mx
 import pytest
-
 from _runtime import assert_export
 
 

@@ -36,6 +36,15 @@ const std::string& Subgraph::dtype(size_t input) const {
   return it->second;
 }
 
+std::string Subgraph::is_inf(
+    const std::string& value,
+    const std::string& dtype) {
+  // IsInf did not accept float16 or bfloat16 until opset 20.
+  const bool widen =
+      context.opset < 20 && (dtype == "float16" || dtype == "bfloat16");
+  return apply("IsInf", {widen ? cast(value, "float32") : value});
+}
+
 std::string Subgraph::aux(const std::string& label) {
   return unique_aux_tensor_name(context.used_tensor_names, index, label);
 }

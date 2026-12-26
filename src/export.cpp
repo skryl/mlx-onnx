@@ -413,7 +413,9 @@ OrderedJson export_ir_payload(
 
         graph_nodes.push_back(std::move(node));
       },
-      fun,
+      [&fun](const mx::Args& inputs, const mx::Kwargs& keywords) {
+        return detail::normalize_trace(fun(inputs, keywords));
+      },
       args,
       kwargs,
       shapeless);

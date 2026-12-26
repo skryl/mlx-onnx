@@ -18,6 +18,8 @@ using ShapeMap = std::map<std::string, Shape>;
 using DtypeMap = std::map<std::string, std::string>;
 using NameSet = std::set<std::string>;
 
+std::vector<core::array> normalize_trace(std::vector<core::array> outputs);
+
 std::string tagged_error_message(
     const std::string& tag,
     const std::string& message);
