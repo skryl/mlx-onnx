@@ -39,6 +39,12 @@ the shared MLX library, headers and CMake files. Use a separate environment
 for other distributions of `mlx` so the two extensions share one runtime.
 `python -m mlx --cmake-dir` prints the SDK prefix.
 
+The bundled runtime also corrects how MLX 0.33.0 writes noncontiguous
+constants to `.mlxfn` files. Transposed and sliced weights are stored in
+row-major order, which is what the MLX reader expects. The file format is
+unchanged. To correct a previously affected export, write a new file from
+the original model weights.
+
 ## Python quickstart
 
 ```python
