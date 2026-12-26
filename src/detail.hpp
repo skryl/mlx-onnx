@@ -18,6 +18,8 @@ using ShapeMap = std::map<std::string, Shape>;
 using DtypeMap = std::map<std::string, std::string>;
 using NameSet = std::set<std::string>;
 
+std::vector<core::array> normalize_trace(std::vector<core::array> outputs);
+
 std::string tagged_error_message(
     const std::string& tag,
     const std::string& message);
@@ -47,6 +49,8 @@ struct LoweringContext {
   NameSet& used_tensor_names;
   ShapeMap& known_shapes;
   DtypeMap& known_dtypes;
+  int64_t opset = 18;
+  const OrderedJson* source_nodes = nullptr;
 };
 
 NameSet collect_payload_tensor_names(const OrderedJson& payload);
@@ -61,7 +65,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
     size_t node_index,
     LoweringContext& lowering);
 OrderedJson ir_compatibility_report_payload_impl(
-    const OrderedJson& payload);
+    const OrderedJson& payload, int64_t opset);
 OnnxBinaryArtifact build_onnx_binary_artifact_from_stub_impl(
     const OrderedJson& onnx_stub,
     const OnnxBinaryWriteOptions& options);

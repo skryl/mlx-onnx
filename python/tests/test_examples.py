@@ -6,11 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import mlx.core as mx
-import mlx.nn as nn
+import mlx_onnx as ir
 import pytest
 
-import mlx_onnx as ir
-
+from mlx import nn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_ROOT = REPO_ROOT / "mlx-examples"
@@ -525,6 +524,25 @@ def _build_whisper():
     return forward, (x,)
 
 
+def _build_video():
+    module = _load_package_module(
+        "_mlx_examples_wan",
+        EXAMPLES_ROOT / "video" / "wan2.1" / "wan",
+        "model",
+    )
+    # A complete, single-block Wan 2.1 video transformer with tiny random
+    # weights exercises patchification, 3D RoPE, attention and the output head.
+    model = module.WanModel(
+        in_dim=4, out_dim=4, dim=24, ffn_dim=48, freq_dim=8,
+        text_dim=12, num_heads=2, num_layers=1, text_len=4,
+    )
+    _eval_module_parameters(model)
+    x = mx.random.normal((2, 4, 4, 4))
+    t = mx.array([1.0])
+    context = mx.random.normal((4, 12))
+    return model, (x, t, context)
+
+
 EXAMPLE_BUILDERS = {
     "bert": _build_bert,
     "cifar": _build_cifar,
@@ -544,6 +562,7 @@ EXAMPLE_BUILDERS = {
     "stable_diffusion": _build_stable_diffusion,
     "t5": _build_t5,
     "transformer_lm": _build_transformer_lm,
+    "video": _build_video,
     "whisper": _build_whisper,
 }
 

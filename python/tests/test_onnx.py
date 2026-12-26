@@ -485,15 +485,12 @@ class TestOnnx(BaseIrTestCase):
             ],
         }
         stub = json.loads(ir.ir_to_onnx_json(payload, opset=18, model_name="randbits"))
-        self.assertEqual(1, len(stub["graph"]["nodes"]))
-        node = stub["graph"]["nodes"][0]
-        self.assertEqual("RandomUniform", node["op_type"])
-        self.assertEqual([], node["inputs"])
-        self.assertEqual(["bits"], node["outputs"])
-        self.assertEqual([2, 3], node["attributes"]["shape"])
-        self.assertEqual(12, node["attributes"]["dtype"])  # UINT32
-        self.assertEqual(0.0, node["attributes"]["low"])
-        self.assertEqual(float(2**32), node["attributes"]["high"])
+        nodes = stub["graph"]["nodes"]
+        self.assertEqual("Gather", nodes[0]["op_type"])
+        self.assertEqual("key", nodes[0]["inputs"][0])
+        self.assertIn("BitwiseXor", [node["op_type"] for node in nodes])
+        self.assertEqual(["bits"], nodes[-1]["outputs"])
+        self.assertEqual("uint32", stub["graph"]["outputs"][0]["dtype"])
 
     def test_ir_to_onnx_json_rejects_random_bits_invalid_width(self):
         payload = {

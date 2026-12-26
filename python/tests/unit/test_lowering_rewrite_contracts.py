@@ -4,12 +4,10 @@ import json
 import os
 import tempfile
 
-import numpy as np
-import pytest
-
 import mlx.core as mx
 import mlx_onnx as ir
-
+import numpy as np
+import pytest
 from _op_cases import build_case
 
 
@@ -569,7 +567,9 @@ def test_expm1_rewrite_contract_and_parity():
 def test_logaddexp_rewrite_contract_and_parity():
     case = build_case("LogAddExp")
     stub = _stub(case.payload, model_name="contract_logaddexp")
-    assert _op_types(stub) == ["Max", "Sub", "Sub", "Exp", "Exp", "Add", "Log", "Add"]
+    assert _op_types(stub) == [
+        "Max", "Sub", "Abs", "Neg", "Exp", "Add", "Log", "Add", "IsInf", "Where"
+    ]
 
     out = _run_ort(case.payload, case.feeds, model_name="parity_logaddexp")
     _assert_close(case.expected_outputs[0], out[0])
@@ -668,13 +668,12 @@ def test_bitwise_binary_signed_shift_cast_contract_and_parity():
         ],
     }
     stub = _stub(payload, model_name="contract_bitwise_signed_shift")
-    assert _op_types(stub) == ["Cast", "Cast", "BitShift", "Cast"]
-    assert _nodes(stub)[0]["attributes"] == {"to": "UINT32"}
-    assert _nodes(stub)[1]["attributes"] == {"to": "UINT32"}
-    assert _nodes(stub)[2]["attributes"] == {"direction": "RIGHT"}
-    assert _nodes(stub)[3]["attributes"] == {"to": "INT32"}
+    assert _op_types(stub).count("BitwiseXor") == 2
+    shift = next(n for n in _nodes(stub) if n["op_type"] == "BitShift")
+    assert shift["attributes"] == {"direction": "RIGHT"}
+    assert _nodes(stub)[-1]["attributes"] == {"to": "INT32"}
 
-    x = np.asarray([[16, 9], [8, 4]], dtype=np.int32)
+    x = np.asarray([[16, -9], [-8, 4]], dtype=np.int32)
     y = np.asarray([[1, 2], [3, 1]], dtype=np.int32)
     out = _run_ort(payload, {"x": x, "y": y}, model_name="parity_bitwise_signed_shift")
     expected = np.right_shift(x, y)

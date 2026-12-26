@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import mlx.core as mx
-import mlx.nn as nn
+import mlx_onnx as ir
 import numpy as np
 
-import mlx_onnx as ir
+from mlx import nn
 
 
 @dataclass
@@ -15,9 +16,8 @@ class OpCase:
     case_id: str
     payload: dict[str, Any]
     feeds: dict[str, np.ndarray]
-    expected_outputs: list[np.ndarray] | None
+    expected_outputs: list[np.ndarray]
     expected_onnx_ops: tuple[str | tuple[str, ...], ...]
-    random_bounds: tuple[int, int] | None = None
     rtol: float = 1e-4
     atol: float = 1e-5
 
@@ -59,7 +59,6 @@ def _trace_case(
     fun: Callable[..., Any],
     args: tuple[Any, ...],
     *,
-    random_bounds: tuple[int, int] | None = None,
     rtol: float = 1e-4,
     atol: float = 1e-5,
 ) -> OpCase:
@@ -78,13 +77,9 @@ def _trace_case(
             f"{case_id}: expected IR op {expected_label} in trace nodes, got {ir_ops}"
         )
 
-    expected_outputs: list[np.ndarray] | None
-    if random_bounds is None:
-        expected_value = fun(*args)
-        mx.eval(expected_value)
-        expected_outputs = _to_numpy_outputs(expected_value)
-    else:
-        expected_outputs = None
+    expected_value = fun(*args)
+    mx.eval(expected_value)
+    expected_outputs = _to_numpy_outputs(expected_value)
 
     feeds = _feeds_from_payload(payload, args)
     return OpCase(
@@ -93,7 +88,6 @@ def _trace_case(
         feeds=feeds,
         expected_outputs=expected_outputs,
         expected_onnx_ops=expected_onnx_ops,
-        random_bounds=random_bounds,
         rtol=rtol,
         atol=atol,
     )
@@ -447,10 +441,9 @@ def _build_randombits() -> OpCase:
     return _trace_case(
         "RandomBits",
         "RandomBits",
-        ("RandomUniform",),
-        lambda: mx.random.randint(0, 16, shape=(2, 2), dtype=mx.int32),
-        (),
-        random_bounds=(0, 16),
+        ("BitwiseXor", "BitShift"),
+        lambda k: mx.random.randint(0, 16, shape=(2, 2), dtype=mx.int32, key=k),
+        (mx.random.key(42),),
     )
 
 

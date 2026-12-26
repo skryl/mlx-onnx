@@ -1,13 +1,12 @@
 # mlx-onnx
 
 [![Tests](https://github.com/skryl/mlx-onnx/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/skryl/mlx-onnx/actions/workflows/tests.yml?query=branch%3Amain)
-![Version](https://img.shields.io/badge/version-0.30.7.3-blue)
+![Version](https://img.shields.io/badge/version-0.33.0.0-blue)
 
-`mlx-onnx` is a standalone IR/ONNX export library for MLX. It provides a Python package (`mlx_onnx`) and a native C++ library (`mlx_onnx`) for:
-
-- exporting MLX callables to IR
-- exporting MLX callables directly to ONNX
-- converting IR payloads to ONNX
+Export MLX functions to ONNX from Python or C++. Both bindings can also
+save a graph as JSON for inspection, check which operations the target
+opset supports, and convert the saved graph later. This release targets
+[MLX 0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
 
 ## Docs Index
 
@@ -17,48 +16,43 @@
 - [Supported MLX Ops](docs/supported-mlx-ops.md)
 - [ONNX WebGPU Demo](https://skryl.github.io/mlx-ruby/demo)
 
-## Installation (pip)
+## Install from source
 
-Install from PyPI (pre-built wheel currently targets macOS + Python 3.14):
-
-```bash
-pip install mlx-onnx
-```
-
-If you are on a different platform or Python version, force a source build via `pip`:
+Use Python 3.11 or newer, Git, CMake 3.25 or newer and a C++20 compiler.
+On Linux, install OpenBLAS and LAPACKE development packages. On Apple
+silicon, use macOS 14 or newer with Xcode and the Metal toolchain.
+CMake downloads build dependencies during the first build.
 
 ```bash
-python -m pip install --upgrade pip build
-python -m pip install --no-binary mlx-onnx mlx-onnx
+git clone --recurse-submodules https://github.com/skryl/mlx-onnx.git
+cd mlx-onnx
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install .
+python -m mlx --version
 ```
 
-Install from source:
+For an existing checkout, run `git submodule update --init --recursive`
+first. The Python wheel includes `mlx.core`, `mlx.nn`, `mlx.optimizers`,
+the shared MLX library, headers and CMake files. Use a separate environment
+for other distributions of `mlx` so the two extensions share one runtime.
+`python -m mlx --cmake-dir` prints the SDK prefix.
 
-```bash
-pip install .
-```
+The bundled runtime also corrects how MLX 0.33.0 writes noncontiguous
+constants to `.mlxfn` files. Transposed and sliced weights are stored in
+row-major order, which is what the MLX reader expects. The file format is
+unchanged. To correct a previously affected export, write a new file from
+the original model weights.
 
-The installed Python package includes the required bundled `mlx` build/source files under `mlx_onnx/_vendor/mlx`.
+For integer floor division, remainder and `divmod`, the bundled CPU and
+Metal kernels and the exported ONNX graphs agree at the integer limits.
+Division by zero gives a zero quotient and returns the dividend as the
+remainder. Dividing the minimum signed value by `-1` wraps to that same
+value with zero remainder. These guards prevent a CPU arithmetic trap and
+avoid device-dependent results on Metal.
 
-Install in editable mode for local development:
-
-```bash
-pip install -e .
-```
-
-Install from a local wheel:
-
-```bash
-python -m build --wheel
-pip install dist/*.whl
-```
-
-## Python Quickstart
-
-`mlx-onnx` builds and links against the bundled `mlx` submodule sources for Python bindings.
-No external `mlx` install is required.
-
-Example:
+## Python quickstart
 
 ```python
 import mlx.core as mx
@@ -93,16 +87,19 @@ x = mx.array([[1.0, -2.0, 0.5, 3.0]], dtype=mx.float32)
 mxonnx.export_onnx("tiny_mlp.onnx", forward, x, model_name="tiny_mlp", opset=18)
 ```
 
-You can also run a compatibility pre-check before writing the ONNX file:
+To check compatibility before writing the file, pass the same inputs and opset.
 
 ```python
-report = mxonnx.export_onnx_compatibility_report(forward, x)
+report = mxonnx.export_onnx_compatibility_report(forward, x, opset=18)
+for node in report["nodes"]:
+    if not node["supported"]:
+        print(node["op"], node["reason"])
 ```
 
 
 ## C++ Quickstart
 
-Example for consuming `mlx-onnx` from C++ and exporting a model directly to ONNX:
+Save this example as `main.cpp` to export an elementwise product.
 
 ```cpp
 #include <iostream>
@@ -139,12 +136,13 @@ int main() {
 
 ### Consuming from CMake
 
-Concrete example (same flow used by `mlx-ruby` in
-`../mlx-ruby/graph-ir-onnx-webgpu-red-green/ext/mlx/extconf.rb`):
+The [Ruby extension](https://github.com/skryl/mlx-ruby/blob/main/ext/mlx/extconf.rb)
+and C++ applications can link to an existing MLX 0.33.0 installation.
+To build both libraries from this checkout, use a common install prefix.
 
 ```bash
 # 1) Build/install MLX as shared libs
-cmake -S /path/to/mlx -B build/mlx \
+cmake -S mlx -B build/mlx \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=$PWD/build/install \
   -DMLX_BUILD_TESTS=OFF \
@@ -155,72 +153,56 @@ cmake -S /path/to/mlx -B build/mlx \
   -DMLX_BUILD_GGUF=OFF \
   -DMLX_BUILD_SAFETENSORS=OFF \
   -DBUILD_SHARED_LIBS=ON
-cmake --build build/mlx --target install --config Release -j8
+cmake --build build/mlx --target install --config Release --parallel 2
 
 # 2) Build/install mlx-onnx against that MLX install
-cmake -S /path/to/mlx-onnx -B build/mlx-onnx \
+cmake -S . -B build/mlx-onnx \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=$PWD/build/install \
   -DMLX_ONNX_USE_EXTERNAL_MLX=ON \
-  -DMLX_ONNX_EXTERNAL_MLX_INCLUDE_DIR=/path/to/mlx \
+  -DMLX_ONNX_EXTERNAL_MLX_INCLUDE_DIR=$PWD/build/install/include \
   -DMLX_ONNX_EXTERNAL_MLX_LIB_DIR=$PWD/build/install/lib \
   -DMLX_ONNX_BUILD_PYTHON_BINDINGS=OFF
-cmake --build build/mlx-onnx --target install --config Release -j8
+cmake --build build/mlx-onnx --target install --config Release --parallel 2
 ```
 
-Then link your C++ target against the installed `mlx_onnx` and `mlx` libraries:
+In a downstream `CMakeLists.txt`, link against both installed libraries.
 
 ```cmake
-set(MLX_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/build/install")
+cmake_minimum_required(VERSION 3.25)
+project(export_example LANGUAGES CXX)
+find_package(MLX 0.33.0 EXACT CONFIG REQUIRED)
+find_library(MLX_ONNX_LIBRARY NAMES mlx_onnx REQUIRED)
+find_path(MLX_ONNX_INCLUDE_DIR mlx/ir.hpp REQUIRED)
+
 add_executable(onnx_exporter main.cpp)
-target_include_directories(
-  onnx_exporter
-  PRIVATE
-    /path/to/mlx
-    /path/to/mlx-onnx/include
-    /path/to/mlx-onnx/src)
-target_link_directories(onnx_exporter PRIVATE "${MLX_INSTALL_PREFIX}/lib")
-target_link_libraries(onnx_exporter PRIVATE mlx_onnx)
-target_link_libraries(onnx_exporter PRIVATE mlx)
-set_target_properties(
-  onnx_exporter
-  PROPERTIES
-    BUILD_RPATH "${MLX_INSTALL_PREFIX}/lib"
-    INSTALL_RPATH "${MLX_INSTALL_PREFIX}/lib")
+target_include_directories(onnx_exporter PRIVATE "${MLX_ONNX_INCLUDE_DIR}")
+target_link_libraries(onnx_exporter PRIVATE "${MLX_ONNX_LIBRARY}" mlx)
 ```
 
-`mlx-ruby` also forces downstream compilation to use the same compiler pair used
-for the CMake configure/build to avoid C++ ABI/link mismatches.
-
+Pass `-DCMAKE_PREFIX_PATH=/absolute/path/to/build/install` when configuring
+the example. Use the same C++ compiler and ABI for MLX, the exporter and
+the application.
 
 ## Development
 
-### Setup
+With the virtual environment active, install the test dependencies and run
+the suite from the repository root.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip build
-pip install -e ".[test]"
+python -m pip install -e ".[test]"
+python -m invoke test
 ```
 
-### Run tests
+This runs the full suite on CPU and repeats it with the GPU as the default
+MLX device when available. The tests compare exported graphs with ONNX
+Runtime using its CPU execution provider. MLX uses explicit CPU streams
+for float64 and determinant operations. To require GPU execution, run
+`python -m invoke test --device gpu`. The command checks the MLX device
+and executes a small reduction before starting pytest.
+For a focused run, use
+`python -m pytest -q python/tests/unit/test_quantization.py`.
 
-```bash
-python -m unittest python/tests/test_ir.py
-```
-
-The test extra includes ONNX parity dependencies (`numpy`, `onnx`, `onnxruntime`).
-
-### Build package artifacts
-
-```bash
-python -m build --wheel
-```
-
-### Build native targets with CMake
-
-```bash
-cmake -S . -B build -DMLX_ONNX_BUILD_PYTHON_BINDINGS=ON
-cmake --build build
-```
+To reproduce the package build, run `python -m pip install build` followed
+by `python -m build`. This builds the wheel from the source distribution.
+Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit parallel compiler jobs.

@@ -1,5 +1,6 @@
 #include "detail.hpp"
 #include "mappings.hpp"
+#include "subgraph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,7 +146,7 @@ static std::string onnx_op_name(const std::string& op) {
   throw std::runtime_error(out.str());
 }
 
-static int64_t
+int64_t
 normalize_axis(int64_t axis, size_t rank, const std::string& label) {
   int64_t index = axis;
   if (index < 0) {
@@ -160,7 +161,7 @@ normalize_axis(int64_t axis, size_t rank, const std::string& label) {
   return index;
 }
 
-static std::string unique_aux_tensor_name(
+std::string unique_aux_tensor_name(
     NameSet& used_tensor_names,
     size_t node_index,
     const std::string& label) {
@@ -178,7 +179,7 @@ static std::string unique_aux_tensor_name(
   return candidate;
 }
 
-static OrderedJson build_onnx_node_spec(
+OrderedJson build_onnx_node_spec(
     const std::string& name,
     const std::string& op_type,
     const std::vector<std::string>& inputs,
@@ -256,13 +257,6 @@ struct ConvTransposeAttributes {
   std::vector<int64_t> output_padding;
 };
 
-struct ScanArguments {
-  int64_t reduce_type;
-  int64_t axis;
-  bool reverse;
-  bool inclusive;
-};
-
 struct AsStridedArguments {
   Shape output_shape;
   std::vector<int64_t> strides;
@@ -280,14 +274,6 @@ struct ArangeArguments {
   std::string dtype;
 };
 
-struct RandomBitsArguments {
-  Shape shape;
-  int64_t width;
-  std::string dtype;
-  double low;
-  double high;
-};
-
 struct LayerNormArguments {
   double epsilon;
 };
@@ -303,11 +289,6 @@ struct RoPEArguments {
 struct GatherStateArguments {
   std::vector<int64_t> axes;
   Shape slice_sizes;
-};
-
-struct ArgPartitionArguments {
-  int64_t kth;
-  int64_t axis;
 };
 
 struct GatherMMArguments {
@@ -414,40 +395,6 @@ static std::optional<GatherStateArguments> gather_state_from_arguments(
   throw std::runtime_error(out.str());
 }
 
-static std::optional<ArgPartitionArguments> argpartition_arguments(
-    const OrderedJson& arguments,
-    bool strict) {
-  if (arguments.is_array() && arguments.size() >= 2) {
-    try {
-      const auto kth =
-          normalized_integer_scalar(arguments.at(0), "ArgPartition kth");
-      const auto axis =
-          normalized_integer_scalar(arguments.at(1), "ArgPartition axis");
-      if (kth < 0) {
-        if (!strict) {
-          return std::nullopt;
-        }
-        std::ostringstream out;
-        out << "[ir.lowering] unsupported ArgPartition kth " << kth
-            << "; expected non-negative Integer";
-        throw std::runtime_error(out.str());
-      }
-      return ArgPartitionArguments{kth, axis};
-    } catch (const std::exception&) {
-      // Handled below.
-    }
-  }
-
-  if (!strict) {
-    return std::nullopt;
-  }
-
-  std::ostringstream out;
-  out << "[ir.lowering] unsupported ArgPartition arguments "
-      << arguments.dump() << "; expected [kth, axis]";
-  throw std::runtime_error(out.str());
-}
-
 static std::optional<GatherMMArguments> gathermm_arguments(
     const OrderedJson& arguments,
     bool strict) {
@@ -465,6 +412,25 @@ static std::optional<GatherMMArguments> gathermm_arguments(
   out << "[ir.lowering] unsupported GatherMM arguments "
       << arguments.dump() << "; expected [left_sorted, right_sorted]";
   throw std::runtime_error(out.str());
+}
+
+// Scatter and SliceUpdate serialize the same Max, Min, Sum, Prod, None enum.
+OrderedJson scatter_reduction_attributes(int64_t mode, int64_t opset) {
+  if (mode == 4) {
+    return OrderedJson::object();
+  }
+  constexpr std::array<const char*, 4> reductions{"max", "min", "add", "mul"};
+  if (mode < 0 || mode >= static_cast<int64_t>(reductions.size())) {
+    throw std::runtime_error("[ir.lowering] unsupported scatter reduction mode " +
+                             std::to_string(mode));
+  }
+  const int64_t minimum_opset = mode < 2 ? 18 : 16;
+  if (opset < minimum_opset) {
+    throw std::runtime_error(
+        "[ir.lowering] unsupported scatter reduction for opset " +
+        std::to_string(opset) + ", requires " + std::to_string(minimum_opset));
+  }
+  return OrderedJson::object({{"reduction", reductions[mode]}});
 }
 
 static std::optional<OrderedJson> scatter_axis_attributes_from_arguments(
@@ -495,19 +461,22 @@ static std::optional<OrderedJson> scatter_axis_attributes_from_arguments(
     throw std::runtime_error(out.str());
   }
 
-  if (mode != 1) {
+  if (mode != 1 && mode != 0) {
     if (!strict) {
       return std::nullopt;
     }
 
     std::ostringstream out;
     out << "[ir.lowering] unsupported ScatterAxis mode " << mode
-        << "; only update mode (1) is supported";
+        << "; expected add (0) or update (1)";
     throw std::runtime_error(out.str());
   }
 
   OrderedJson attributes = OrderedJson::object();
   attributes["axis"] = axis;
+  if (mode == 0) {
+    attributes["reduction"] = "add";
+  }
   return attributes;
 }
 
@@ -777,7 +746,7 @@ static std::optional<std::string> argreduce_onnx_op_type(
   throw std::runtime_error(out.str());
 }
 
-static std::optional<Shape> infer_elementwise_output_shape(
+std::optional<Shape> infer_elementwise_output_shape(
     const std::optional<Shape>& lhs_shape,
     const std::optional<Shape>& rhs_shape) {
   // Numpy-style broadcast shape inference for binary elementwise ops.
@@ -864,7 +833,7 @@ static std::optional<Shape> infer_matmul_output_shape(
   return out;
 }
 
-static std::optional<std::string> promote_binary_dtype(
+std::optional<std::string> promote_binary_dtype(
     const std::optional<std::string>& lhs_dtype,
     const std::optional<std::string>& rhs_dtype) {
   // Local promotion rank table approximates IR expectations for mixed
@@ -891,12 +860,12 @@ static std::optional<std::string> promote_binary_dtype(
   return lhs_rank.value() >= rhs_rank.value() ? lhs : rhs;
 }
 
-static bool is_floating_dtype(const std::string& dtype) {
+bool is_floating_dtype(const std::string& dtype) {
   return dtype == "float16" || dtype == "float32" || dtype == "float64" ||
       dtype == "bfloat16";
 }
 
-static bool is_integer_dtype(const std::string& dtype) {
+bool is_integer_dtype(const std::string& dtype) {
   return dtype == "uint8" || dtype == "uint16" || dtype == "uint32" ||
       dtype == "uint64" || dtype == "int8" || dtype == "int16" ||
       dtype == "int32" || dtype == "int64";
@@ -936,18 +905,9 @@ static std::string at_least_float_dtype(
   return "float32";
 }
 
-static int64_t normalize_slice_index(int64_t value, int64_t dim) {
-  int64_t index = value;
-  if (index < 0) {
-    index += dim;
-  }
-  if (index < 0) {
-    index = 0;
-  }
-  if (index > dim) {
-    index = dim;
-  }
-  return index;
+static int64_t normalize_slice_index(int64_t value, int64_t dim, int64_t step) {
+  const int64_t lower = step < 0 ? -1 : 0;
+  return std::clamp(value < 0 ? value + dim : value, lower, dim + lower);
 }
 
 static std::vector<int64_t> reduce_axes_from_arguments(
@@ -1235,33 +1195,6 @@ static std::optional<Shape> infer_pad_output_shape(
   return out;
 }
 
-static ScanArguments scan_arguments(const OrderedJson& arguments) {
-  if (!(arguments.is_array() && arguments.size() >= 4)) {
-    std::ostringstream out;
-    out << "[ir.lowering] unsupported Scan arguments " << arguments.dump()
-        << "; expected [reduce_type, axis, reverse, inclusive]";
-    throw std::runtime_error(out.str());
-  }
-
-  const auto reduce_type =
-      normalized_integer_scalar(arguments.at(0), "Scan reduce_type");
-  const auto axis = normalized_integer_scalar(arguments.at(1), "Scan axis");
-  if (!arguments.at(2).is_boolean()) {
-    throw std::invalid_argument(
-        "[ir.lowering] Scan reverse must be boolean");
-  }
-  if (!arguments.at(3).is_boolean()) {
-    throw std::invalid_argument(
-        "[ir.lowering] Scan inclusive must be boolean");
-  }
-
-  return {
-      reduce_type,
-      axis,
-      arguments.at(2).get<bool>(),
-      arguments.at(3).get<bool>()};
-}
-
 static std::pair<int64_t, int64_t> argreduce_mode_axis(
     const OrderedJson& arguments) {
   if (!(arguments.is_array() && arguments.size() >= 2)) {
@@ -1471,10 +1404,10 @@ slice_vectors_from_arguments(const OrderedJson& arguments) {
     throw std::invalid_argument(out.str());
   }
   if (std::any_of(steps.begin(), steps.end(), [](int64_t value) {
-        return value == 0;
+        return value == 0 || value == std::numeric_limits<int64_t>::min();
       })) {
     throw std::invalid_argument(
-        "[ir.lowering] Slice steps must not contain zero");
+        "[ir.lowering] Slice steps must be nonzero with representable magnitude");
   }
 
   std::vector<int64_t> axes;
@@ -1502,16 +1435,13 @@ static std::optional<Shape> infer_slice_output_shape(
     const auto axis_index =
         normalize_axis(axes[i], out_shape.size(), "Slice axis");
     const auto dim = out_shape[static_cast<size_t>(axis_index)];
-    const auto start_v = normalize_slice_index(starts[i], dim);
-    const auto end_v = normalize_slice_index(ends[i], dim);
     const auto step_v = steps[i];
-
-    if (step_v <= 0) {
-      return std::nullopt;
-    }
-
-    out_shape[static_cast<size_t>(axis_index)] =
-        end_v <= start_v ? 0 : ((end_v - start_v - 1) / step_v) + 1;
+    const auto start_v = normalize_slice_index(starts[i], dim, step_v);
+    const auto end_v = normalize_slice_index(ends[i], dim, step_v);
+    const auto distance = step_v < 0 ? start_v - end_v : end_v - start_v;
+    out_shape[axis_index] = distance <= 0
+        ? 0
+        : 1 + (distance - 1) / (step_v < 0 ? -step_v : step_v);
   }
 
   return out_shape;
@@ -2054,46 +1984,6 @@ static bool integer_like_numeric(const OrderedJson& value) {
   return std::isfinite(raw) && std::trunc(raw) == raw;
 }
 
-static RandomBitsArguments random_bits_arguments(const OrderedJson& arguments) {
-  if (!(arguments.is_array() && arguments.size() >= 2)) {
-    throw std::invalid_argument(
-        "[ir.lowering] RandomBits arguments must include [shape, width]");
-  }
-
-  RandomBitsArguments out;
-  out.shape = normalize_integer_vector(arguments.at(0), "RandomBits shape");
-  if (std::any_of(out.shape.begin(), out.shape.end(), [](int64_t value) {
-        return value < 0;
-      })) {
-    throw std::invalid_argument(
-        "[ir.lowering] RandomBits shape values must be non-negative");
-  }
-
-  out.width = normalized_integer_scalar(arguments.at(1), "RandomBits width");
-  out.low = 0.0;
-
-  switch (out.width) {
-    case 1:
-      out.dtype = "uint8";
-      break;
-    case 2:
-      out.dtype = "uint16";
-      break;
-    case 4:
-      out.dtype = "uint32";
-      break;
-    default: {
-      std::ostringstream msg;
-      msg << "[ir.lowering] unsupported RandomBits width " << out.width
-          << "; expected one of {1, 2, 4}";
-      throw std::runtime_error(msg.str());
-    }
-  }
-
-  out.high = std::ldexp(1.0, static_cast<int>(out.width * 8));
-  return out;
-}
-
 static ArangeArguments arange_arguments(const OrderedJson& arguments) {
   if (!(arguments.is_array() && arguments.size() >= 3)) {
     throw std::invalid_argument(
@@ -2521,12 +2411,6 @@ std::optional<std::string> onnx_op_type_for_node(
   if (op == "ArgReduce") {
     return argreduce_onnx_op_type(arguments, strict);
   }
-  if (op == "ArgPartition") {
-    if (!argpartition_arguments(arguments, strict).has_value()) {
-      return std::nullopt;
-    }
-    return std::string("TopK");
-  }
   if (op == "GatherMM") {
     if (!gathermm_arguments(arguments, strict).has_value()) {
       return std::nullopt;
@@ -2569,15 +2453,6 @@ std::optional<std::string> onnx_op_type_for_node(
   out << "[ir.lowering] unsupported op " << op;
   throw std::runtime_error(out.str());
 }
-
-struct ParsedLoweringNode {
-  std::string op;
-  std::string op_type;
-  std::vector<std::string> inputs;
-  std::vector<std::string> outputs;
-  OrderedJson attributes;
-  OrderedJson arguments;
-};
 
 static ParsedLoweringNode parse_lowering_node(
     const OrderedJson& node,
@@ -2703,8 +2578,9 @@ static void ensure_indices_input_is_int64(
     std::vector<std::string>& inputs,
     size_t indices_input_position,
     std::vector<OrderedJson>& pre_nodes,
-    LoweringContext& lowering) {
-  // ONNX Gather/GatherElements consume integer indices; normalize to int64.
+    LoweringContext& lowering,
+    bool allow_int32 = true) {
+  // GatherND requires int64. Gather and GatherElements also accept int32.
   auto& known_shapes = lowering.known_shapes;
   auto& known_dtypes = lowering.known_dtypes;
   auto& used_tensor_names = lowering.used_tensor_names;
@@ -2712,8 +2588,8 @@ static void ensure_indices_input_is_int64(
   auto indices_input = inputs.at(indices_input_position);
   const auto indices_dtype =
       canonical_dtype(known_dtype_for(known_dtypes, indices_input));
-  if (!indices_dtype.has_value() || indices_dtype.value() == "int32" ||
-      indices_dtype.value() == "int64") {
+  if ((!indices_dtype && allow_int32) || indices_dtype == "int64" ||
+      (allow_int32 && indices_dtype == "int32")) {
     return;
   }
 
@@ -2737,7 +2613,11 @@ static void ensure_indices_input_is_int64(
 static bool is_passthrough_unary_op(const std::string& op) {
   return op == "Exp" || op == "Log" || op == "Abs" || op == "Negative" ||
       op == "Relu" || op == "Sigmoid" || op == "Tanh" || op == "Softmax" ||
-      op == "Sin" || op == "Cos" || op == "Erf" || op == "Floor";
+      op == "Sin" || op == "Cos" || op == "Erf" || op == "Floor" ||
+      op == "Ceil" || op == "Round" || op == "Sign" || op == "LogicalNot" ||
+      op == "ArcCos" || op == "ArcCosh" || op == "ArcSin" || op == "ArcSinh" ||
+      op == "ArcTan" || op == "ArcTanh" || op == "Tan" || op == "Sinh" ||
+      op == "Cosh" || op == "Copy" || op == "StopGradient";
 }
 
 static std::vector<OrderedJson> lower_onnx_arange_node(
@@ -2751,12 +2631,16 @@ static std::vector<OrderedJson> lower_onnx_arange_node(
   OrderedJson tensor = OrderedJson::object();
   tensor["name"] = outputs.at(0);
   tensor["shape"] = json_from_int_vector({static_cast<int64_t>(values.size())});
-  tensor["dtype"] = parsed.dtype;
+  auto dtype = known_dtype_for(lowering.known_dtypes, outputs[0]).value_or(parsed.dtype);
+  if (arguments.size() > 3 && arguments[3].is_string()) {
+    dtype = onnx_effective_dtype(arguments[3].get<std::string>());
+  }
+  tensor["dtype"] = dtype;
   tensor["values"] = values;
 
   lowering.initializers.push_back(onnx_initializer_info(tensor));
   lowering.known_shapes[outputs.at(0)] = {static_cast<int64_t>(values.size())};
-  lowering.known_dtypes[outputs.at(0)] = parsed.dtype;
+  lowering.known_dtypes[outputs.at(0)] = dtype;
   return {};
 }
 
@@ -2988,6 +2872,17 @@ static std::vector<OrderedJson> lower_onnx_convolution_node(
           OrderedJson::object({{"perm", json_from_int_vector(output_perm)}}))};
 }
 
+// ArgMin and ArgMax require a signed integer on some execution providers.
+// Flip the sign bit before casting uint64 so comparisons preserve its order.
+static std::string integer_order_key(Subgraph& graph) {
+  if (graph.dtype() == "uint64") {
+    const auto high = graph.scalar("uint64", uint64_t{1} << 63);
+    return graph.cast(
+        graph.apply("BitwiseXor", {graph.node.inputs[0], high}), "int64");
+  }
+  return graph.input_as(0, "int64");
+}
+
 std::vector<OrderedJson> lower_onnx_node_default(
     const OrderedJson& node,
     size_t node_index,
@@ -3003,31 +2898,58 @@ std::vector<OrderedJson> lower_onnx_node_default(
   auto& known_dtypes = lowering.known_dtypes;
 
   auto parsed_node = parse_lowering_node(node, known_shapes);
-  const auto op = std::move(parsed_node.op);
-  const auto op_type = std::move(parsed_node.op_type);
-  auto inputs = std::move(parsed_node.inputs);
-  auto outputs = std::move(parsed_node.outputs);
-  OrderedJson attributes = std::move(parsed_node.attributes);
-  const OrderedJson arguments = std::move(parsed_node.arguments);
+  Subgraph graph(parsed_node, node_index, lowering);
+  if (parsed_node.op == "RandomBits") {
+    lower_random_bits(graph);
+    return std::move(graph.nodes);
+  }
+  if (lower_math(graph) || lower_indexing(graph) || lower_reductions(graph) ||
+      lower_layout(graph) || lower_quantization(graph) || lower_scatter_or_slice(graph)) {
+    return std::move(graph.nodes);
+  }
+  const auto& op = parsed_node.op;
+  const auto& op_type = parsed_node.op_type;
+  auto& inputs = parsed_node.inputs;
+  const auto& outputs = parsed_node.outputs;
+  auto& attributes = parsed_node.attributes;
+  const auto& arguments = parsed_node.arguments;
 
   std::optional<Shape> inferred_output_shape;
   std::optional<std::string> inferred_output_dtype;
 
+  if (op == "Depends") {
+    // Dependencies impose evaluation order in MLX. ONNX dataflow is pure.
+    if (outputs.empty() || inputs.size() < outputs.size()) {
+      graph.unsupported("requires a source tensor per output");
+    }
+    for (size_t i = 0; i < outputs.size(); ++i) {
+      graph.output(inputs[i], graph.shape(i), graph.dtype(i), i);
+    }
+    return std::move(graph.nodes);
+  }
+
+  if (op == "NotEqual") {
+    if (inputs.size() != 2 || outputs.size() != 1) {
+      throw std::runtime_error("[ir.lowering] unsupported NotEqual arity");
+    }
+    // Reuse Equal's dtype promotion and broadcasting before negating.
+    const auto eq = unique_aux_tensor_name(used_tensor_names, node_index, "equal");
+    OrderedJson equal = node;
+    equal["op"] = "Equal";
+    equal["outputs"] = OrderedJson::array({eq});
+    auto nodes = lower_onnx_node_default(equal, node_index, lowering);
+    nodes.push_back(build_onnx_node_spec(
+        "node_" + std::to_string(node_index) + "_Not",
+        "Not",
+        {eq},
+        outputs,
+        OrderedJson::object()));
+    assign_known_shape_if_present(known_shapes, outputs, known_shape_for(known_shapes, eq));
+    assign_known_dtype_if_present(known_dtypes, outputs, "bool");
+    return nodes;
+  }
   if (op == "Arange") {
     return lower_onnx_arange_node(outputs, arguments, lowering);
-  } else if (op == "RandomBits") {
-    // IR RandomBits is stateful via explicit RNG key input.
-    // ONNX RandomUniform is stateless, so we drop the key input and keep
-    // shape/dtype/range semantics.
-    const auto parsed = random_bits_arguments(arguments);
-    inputs.clear();
-    attributes["shape"] = json_from_shape(parsed.shape);
-    attributes["dtype"] =
-        onnx_elem_type_from_symbol_lookup(onnx_dtype_symbol(parsed.dtype));
-    attributes["low"] = parsed.low;
-    attributes["high"] = parsed.high;
-    inferred_output_shape = parsed.shape;
-    inferred_output_dtype = parsed.dtype;
   } else if (op == "Expm1") {
     if (inputs.size() != 1 || outputs.size() != 1) {
       std::ostringstream out;
@@ -3082,117 +3004,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
         outputs,
         OrderedJson::object()));
     return cast_nodes;
-  } else if (op == "LogAddExp") {
-    if (inputs.size() != 2 || outputs.size() != 1) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported LogAddExp arity: inputs="
-          << inputs.size() << ", outputs=" << outputs.size();
-      throw std::runtime_error(out.str());
-    }
-
-    const auto lhs_dtype = known_dtype_for(known_dtypes, inputs[0]);
-    const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
-    const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
-    const auto compute_dtype = at_least_float_dtype(promoted_dtype);
-
-    auto [casted_inputs, cast_nodes] = cast_inputs_to_dtype(
-        node_index,
-        "LogAddExp",
-        inputs,
-        compute_dtype,
-        known_shapes,
-        known_dtypes,
-        used_tensor_names);
-    const auto lhs = casted_inputs[0];
-    const auto rhs = casted_inputs[1];
-
-    const auto max_out = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_max");
-    const auto lhs_shifted = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_lhs_shifted");
-    const auto rhs_shifted = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_rhs_shifted");
-    const auto lhs_exp = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_lhs_exp");
-    const auto rhs_exp = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_rhs_exp");
-    const auto exp_sum = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_exp_sum");
-    const auto log_sum = unique_aux_tensor_name(
-        used_tensor_names, node_index, "logaddexp_log_sum");
-
-    if (const auto output_shape = infer_elementwise_output_shape(
-            known_shape_for(known_shapes, lhs),
-            known_shape_for(known_shapes, rhs));
-        output_shape.has_value()) {
-      known_shapes[max_out] = output_shape.value();
-      known_shapes[lhs_shifted] = output_shape.value();
-      known_shapes[rhs_shifted] = output_shape.value();
-      known_shapes[lhs_exp] = output_shape.value();
-      known_shapes[rhs_exp] = output_shape.value();
-      known_shapes[exp_sum] = output_shape.value();
-      known_shapes[log_sum] = output_shape.value();
-      known_shapes[outputs.front()] = output_shape.value();
-    }
-
-    known_dtypes[max_out] = compute_dtype;
-    known_dtypes[lhs_shifted] = compute_dtype;
-    known_dtypes[rhs_shifted] = compute_dtype;
-    known_dtypes[lhs_exp] = compute_dtype;
-    known_dtypes[rhs_exp] = compute_dtype;
-    known_dtypes[exp_sum] = compute_dtype;
-    known_dtypes[log_sum] = compute_dtype;
-    known_dtypes[outputs.front()] = compute_dtype;
-
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpMax",
-        "Max",
-        {lhs, rhs},
-        {max_out},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpSubLhs",
-        "Sub",
-        {lhs, max_out},
-        {lhs_shifted},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpSubRhs",
-        "Sub",
-        {rhs, max_out},
-        {rhs_shifted},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpExpLhs",
-        "Exp",
-        {lhs_shifted},
-        {lhs_exp},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpExpRhs",
-        "Exp",
-        {rhs_shifted},
-        {rhs_exp},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpAddExp",
-        "Add",
-        {lhs_exp, rhs_exp},
-        {exp_sum},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpLog",
-        "Log",
-        {exp_sum},
-        {log_sum},
-        OrderedJson::object()));
-    cast_nodes.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_LogAddExpAddMax",
-        "Add",
-        {max_out, log_sum},
-        outputs,
-        OrderedJson::object()));
-    return cast_nodes;
   } else if (op == "BitwiseBinary") {
     if (inputs.size() != 2 || outputs.size() != 1) {
       std::ostringstream out;
@@ -3237,48 +3048,36 @@ std::vector<OrderedJson> lower_onnx_node_default(
         throw std::runtime_error(out.str());
       }
 
-      auto [casted_inputs, cast_nodes] = cast_inputs_to_dtype(
-          node_index,
-          op,
-          inputs,
-          shift_compute_dtype,
-          known_shapes,
-          known_dtypes,
-          used_tensor_names);
-      inputs = std::move(casted_inputs);
-
-      const auto shift_output = (shift_compute_dtype == target_dtype.value())
-          ? outputs.front()
-          : unique_aux_tensor_name(
-                used_tensor_names, node_index, "bitwise_shift_output");
-      cast_nodes.push_back(build_onnx_node_spec(
-          "node_" + std::to_string(node_index) + "_" + effective_op_type,
-          effective_op_type,
-          inputs,
-          {shift_output},
-          effective_attributes));
-
-      const auto out_shape = infer_elementwise_output_shape(
-          known_shape_for(known_shapes, inputs[0]),
-          known_shape_for(known_shapes, inputs[1]));
-      if (out_shape.has_value()) {
-        known_shapes[shift_output] = out_shape.value();
+      // Widen 16-bit operands to a portable BitShift type. The final
+      // cast restores the original width after sign propagation.
+      if (shift_compute_dtype == "uint16") {
+        shift_compute_dtype = "uint32";
       }
-      known_dtypes[shift_output] = shift_compute_dtype;
-
-      if (shift_output != outputs.front()) {
-        cast_nodes.push_back(build_onnx_node_spec(
-            "node_" + std::to_string(node_index) + "_BitwiseBinaryCastOutput",
-            "Cast",
-            {shift_output},
-            outputs,
-            OrderedJson::object(
-                {{"to", onnx_dtype_symbol(target_dtype.value())}})));
+      const auto shape = infer_elementwise_output_shape(graph.shape(), graph.shape(1));
+      if (!shape) {
+        graph.unsupported("incompatible shift operand shapes");
       }
-
-      inferred_output_shape = out_shape;
-      inferred_output_dtype = target_dtype;
-      return cast_nodes;
+      auto value = graph.input_as(0, shift_compute_dtype);
+      const auto shift = graph.input_as(1, shift_compute_dtype);
+      // BitShift prior to opset 28 is logical. Invert the bits of negative
+      // integers before and after a right shift to propagate the sign.
+      std::string mask;
+      if (spec.opcode == 4 && target_dtype->starts_with("int")) {
+        const auto negative = graph.apply(
+            "Less", {graph.input_as(0, "int64"), graph.scalar("int64", 0)});
+        mask = graph.cast(
+            graph.apply("Neg", {graph.cast(negative, "int64")}), shift_compute_dtype);
+        value = graph.apply("BitwiseXor", {value, mask});
+      }
+      value = graph.apply(effective_op_type, {value, shift}, effective_attributes);
+      if (!mask.empty()) {
+        value = graph.apply("BitwiseXor", {value, mask});
+      }
+      if (*target_dtype != shift_compute_dtype) {
+        value = graph.cast(value, *target_dtype);
+      }
+      graph.output(value, *shape, *target_dtype);
+      return std::move(graph.nodes);
     } else if (target_dtype.has_value() && target_dtype.value() == "bool") {
       if (spec.opcode == 0) {
         effective_op_type = "And";
@@ -3321,6 +3120,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
         ? target_dtype
         : (lhs_dtype.has_value() ? lhs_dtype : rhs_dtype);
 
+    assign_known_shape_if_present(known_shapes, outputs, inferred_output_shape);
+    assign_known_dtype_if_present(known_dtypes, outputs, inferred_output_dtype);
     return {build_onnx_node_spec(
         "node_" + std::to_string(node_index) + "_" + effective_op_type,
         effective_op_type,
@@ -4285,12 +4086,37 @@ std::vector<OrderedJson> lower_onnx_node_default(
         ? normalized_integer_scalar(arguments.at(0), "Reduce code")
         : 0;
     const auto axes = reduce_axes_from_arguments(arguments);
-    const auto axes_name = append_aux_int64_initializer(
-        initializers, used_tensor_names, node_index, "axes", axes);
-
     inferred_output_shape = infer_reduce_keepdims_shape(
         known_shape_for(known_shapes, inputs.front()), axes);
     inferred_output_dtype = known_dtype_for(known_dtypes, inputs.front());
+
+    if ((reduce_code == 4 || reduce_code == 5) && inferred_output_shape &&
+        (inferred_output_dtype == "uint32" ||
+         inferred_output_dtype == "int64" ||
+         inferred_output_dtype == "uint64")) {
+      // ORT through 1.31 can compare the low word of int64 as signed
+      // during ReduceMin/Max. ArgMin/Max compare full-width values.
+      auto key = integer_order_key(graph);
+      auto value = inputs.front();
+      for (const auto axis : axes) {
+        const auto index = graph.apply(
+            reduce_code == 4 ? "ArgMin" : "ArgMax",
+            {key},
+            {{"axis", axis}, {"keepdims", 1}});
+        const auto gather = [&](const std::string& data) {
+          return graph.apply("GatherElements", {data, index}, {{"axis", axis}});
+        };
+        value = gather(value);
+        if (axis != axes.back()) {
+          key = *inferred_output_dtype == "int64" ? value : gather(key);
+        }
+      }
+      graph.output(value, *inferred_output_shape, *inferred_output_dtype);
+      return std::move(graph.nodes);
+    }
+
+    const auto axes_name = append_aux_int64_initializer(
+        initializers, used_tensor_names, node_index, "axes", axes);
 
     if (reduce_code == 0 || reduce_code == 1) {
       const auto cast_bool_out =
@@ -4340,19 +4166,71 @@ std::vector<OrderedJson> lower_onnx_node_default(
               OrderedJson::object({{"to", "BOOL"}}))};
     }
 
+    if (inferred_output_dtype && inferred_output_shape &&
+        (*inferred_output_dtype == "bool" ||
+         (is_integer_dtype(*inferred_output_dtype) &&
+          *inferred_output_dtype != "int64" && *inferred_output_dtype != "int32"))) {
+      // MLX promotes narrow integer sums and products to 32 bits. ONNX
+      // Runtime lacks unsigned reduction kernels, so accumulate in int64.
+      const auto& input = *inferred_output_dtype;
+      const bool arithmetic = reduce_code == 2 || reduce_code == 3;
+      std::string target = input;
+      if (arithmetic && input != "uint64") {
+        target = input.starts_with("uint") ? "uint32" : "int32";
+      }
+      const auto result = graph.apply(
+          op_type, {graph.input_as(0, "int64"), axes_name}, {{"keepdims", 1}});
+      graph.output(graph.cast(result, target), *inferred_output_shape, target);
+      return std::move(graph.nodes);
+    }
     inputs.push_back(axes_name);
     attributes["keepdims"] = 1;
   } else if (op == "AsType") {
-    const auto target_dtype = onnx_effective_dtype(
-        as_type_target_dtype(arguments, outputs, known_dtypes));
+    const auto requested =
+        as_type_target_dtype(arguments, outputs, known_dtypes);
+    const auto target_dtype = onnx_effective_dtype(requested);
+    if (requested == "bfloat16") {
+      // Keep graph I/O and arithmetic in float32 for backend compatibility,
+      // but preserve the rounding of an explicit MLX bfloat16 conversion.
+      if (lowering.opset < 13) {
+        graph.unsupported("bfloat16 casts require opset 13 or newer");
+      }
+      const auto rounded = graph.cast(inputs.at(0), requested);
+      graph.emit(
+          "Cast",
+          {rounded},
+          outputs,
+          {{"to", onnx_dtype_symbol(target_dtype)}});
+      assign_known_shape_if_present(
+          known_shapes, outputs, known_shape_for(known_shapes, inputs[0]));
+      assign_known_dtype_if_present(known_dtypes, outputs, target_dtype);
+      return std::move(graph.nodes);
+    }
     attributes["to"] = onnx_dtype_symbol(target_dtype);
     inferred_output_shape = known_shape_for(known_shapes, inputs[0]);
     inferred_output_dtype = target_dtype;
   } else if (op == "Reshape") {
-    const auto shape = integer_vector_argument(arguments, "Reshape");
+    auto shape = integer_vector_argument(arguments, "Reshape");
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
+      attributes["allowzero"] = 1;
+    }
     const auto shape_name = append_aux_int64_initializer(
         initializers, used_tensor_names, node_index, "shape", shape);
     inputs.push_back(shape_name);
+    // Leave -1 in the ONNX tensor, but propagate the inferred dimension.
+    const auto missing = std::find(shape.begin(), shape.end(), -1);
+    if (missing != shape.end()) {
+      const auto source = known_shape_for(known_shapes, inputs.at(0));
+      if (source && std::find(source->begin(), source->end(), -1) == source->end()) {
+        *missing = 1;
+        const auto known_size = tensor_size_from_shape(shape);
+        const auto size = tensor_size_from_shape(*source);
+        if (known_size <= 0 || size % known_size != 0) {
+          throw std::runtime_error("[ir.lowering] unsupported Reshape dimensions");
+        }
+        *missing = size / known_size;
+      }
+    }
     inferred_output_shape = shape;
     inferred_output_dtype = known_dtype_for(known_dtypes, inputs[0]);
   } else if (
@@ -4361,6 +4239,47 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto lhs_dtype = known_dtype_for(known_dtypes, inputs[0]);
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
+
+    if ((op == "Minimum" || op == "Maximum") && promoted_dtype == "int64" &&
+        lhs_dtype && rhs_dtype) {
+      // Some older ORT versions compare the low word of int64 as signed.
+      const auto a = graph.input_as(0, "int64");
+      const auto b = graph.input_as(1, "int64");
+      const auto take_a =
+          graph.apply(op == "Minimum" ? "Less" : "Greater", {a, b});
+      graph.emit("Where", {take_a, a, b}, outputs);
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          known_shape_for(known_shapes, inputs[1]));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return std::move(graph.nodes);
+    }
+
+    // ONNX Pow and the CPU Min/Max kernels exclude narrow integers.
+    // int64 preserves every value of these types, including uint32.
+    if ((op == "Minimum" || op == "Maximum" || op == "Power") &&
+        (promoted_dtype == "int8" || promoted_dtype == "uint8" ||
+         promoted_dtype == "int16" || promoted_dtype == "uint16" ||
+         (op == "Power" && promoted_dtype == "uint32"))) {
+      auto [widened, nodes] = cast_inputs_to_dtype(
+          node_index, op, inputs, "int64", known_shapes, known_dtypes,
+          used_tensor_names);
+      const auto tmp = unique_aux_tensor_name(
+          used_tensor_names, node_index, "wide_result");
+      const auto name = "node_" + std::to_string(node_index) + "_" + op_type;
+      nodes.push_back(build_onnx_node_spec(
+          name, op_type, widened, {tmp}, attributes));
+      nodes.push_back(build_onnx_node_spec(
+          name + "_cast", "Cast", {tmp}, outputs,
+          OrderedJson::object({{"to", onnx_dtype_symbol(*promoted_dtype)}})));
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          known_shape_for(known_shapes, inputs[1]));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return nodes;
+    }
 
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
@@ -4408,6 +4327,10 @@ std::vector<OrderedJson> lower_onnx_node_default(
       if (inferred_output_dtype.has_value()) {
         known_dtypes[sqrt_output] = inferred_output_dtype.value();
       }
+      // This rewrite returns before the general output metadata update.
+      // Consumers of rsqrt need facts for the reciprocal as well.
+      assign_known_shape_if_present(known_shapes, outputs, inferred_output_shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, inferred_output_dtype);
 
       return {
           build_onnx_node_spec(
@@ -4464,7 +4387,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
             inputs,
             input_position,
             lowered,
-            lowering);
+            lowering,
+            /*allow_int32=*/false);
       }
 
       const auto& axes = gather_state->axes;
@@ -5204,42 +5128,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inferred_output_dtype = known_dtype_for(known_dtypes, inputs.front());
   }
 
-  if (op == "Scan") {
-    const auto parsed = scan_arguments(arguments);
-    if (parsed.reduce_type != 2) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported Scan reduce_type "
-          << parsed.reduce_type << "; only CumSum (2) is supported";
-      throw std::runtime_error(out.str());
-    }
-
-    int64_t axis_value = parsed.axis;
-    const auto input_shape = known_shape_for(known_shapes, inputs[0]);
-    if (input_shape.has_value()) {
-      axis_value =
-          normalize_axis(parsed.axis, input_shape->size(), "Scan axis");
-    }
-
-    const auto axis_name = append_aux_int64_initializer(
-        initializers, used_tensor_names, node_index, "axis", {axis_value});
-    inputs.push_back(axis_name);
-    if (!parsed.inclusive) {
-      attributes["exclusive"] = 1;
-    }
-    if (parsed.reverse) {
-      attributes["reverse"] = 1;
-    }
-
-    inferred_output_shape = known_shape_for(known_shapes, inputs[0]);
-    auto output_dtype = known_dtype_for(known_dtypes, outputs.front());
-    inferred_output_dtype = output_dtype.has_value()
-        ? output_dtype
-        : known_dtype_for(known_dtypes, inputs[0]);
-  }
-
   if (op == "Slice") {
-    const auto [starts, ends, axes, steps] =
-        slice_vectors_from_arguments(arguments);
+    const auto [starts, ends, axes, steps] = slice_vectors_from_arguments(arguments);
     const auto starts_name = append_aux_int64_initializer(
         initializers, used_tensor_names, node_index, "starts", starts);
     const auto ends_name = append_aux_int64_initializer(
@@ -5260,15 +5150,21 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "SliceUpdate") {
-    if (inputs.size() != 2) {
+    if (inputs.size() != 2 || outputs.size() != 1) {
       std::ostringstream out;
       out << "[ir.lowering] unsupported SliceUpdate input arity "
           << inputs.size() << "; expected 2";
       throw std::runtime_error(out.str());
     }
 
-    const auto [starts, ends, axes, steps] =
-        slice_vectors_from_arguments(arguments);
+    // MLX 0.33 prepends a reduction mode to the original slice triplet.
+    auto slice = arguments;
+    if (slice.size() == 4) {
+      const auto mode = normalized_integer_scalar(slice.at(0), "SliceUpdate mode");
+      attributes = scatter_reduction_attributes(mode, lowering.opset);
+      slice.erase(slice.begin());
+    }
+    const auto [starts, ends, axes, steps] = slice_vectors_from_arguments(slice);
     const Shape source_shape = require_known_static_shape_for_op(
         known_shapes, "SliceUpdate", "tensor", inputs[0]);
     if (starts.size() != source_shape.size()) {
@@ -5277,13 +5173,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
           << arguments.dump() << " for rank " << source_shape.size();
       throw std::runtime_error(out.str());
     }
-    if (std::any_of(steps.begin(), steps.end(), [](int64_t step) {
-          return step <= 0;
-        })) {
-      throw std::runtime_error(
-          "[ir.lowering] unsupported SliceUpdate with non-positive stride");
-    }
-
     const auto update_shape = infer_slice_output_shape(
         std::optional<Shape>(source_shape), starts, ends, axes, steps);
     if (!update_shape.has_value()) {
@@ -5300,7 +5189,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
       const auto axis_index =
           normalize_axis(axes[i], source_shape.size(), "SliceUpdate axis");
       normalized_starts[static_cast<size_t>(axis_index)] =
-          normalize_slice_index(starts[i], source_shape[static_cast<size_t>(axis_index)]);
+          normalize_slice_index(starts[i], source_shape[axis_index], steps[i]);
       normalized_steps[static_cast<size_t>(axis_index)] = steps[i];
     }
 
@@ -5395,7 +5284,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
         "ScatterND",
         {inputs[0], indices_name, updates_flat},
         outputs,
-        OrderedJson::object()));
+        attributes));
 
     for (const auto& name : outputs) {
       known_shapes[name] = source_shape;
@@ -5574,78 +5463,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
     }
   }
 
-  if (op == "ArgPartition") {
-    if (inputs.size() != 1 || outputs.size() != 1) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported ArgPartition arity: inputs="
-          << inputs.size() << ", outputs=" << outputs.size();
-      throw std::runtime_error(out.str());
-    }
-
-    const auto parsed = argpartition_arguments(arguments, true).value();
-    int64_t axis_value = parsed.axis;
-    const int64_t k_value = parsed.kth + 1;
-    if (k_value <= 0) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported ArgPartition kth " << parsed.kth
-          << "; computed TopK k must be positive";
-      throw std::runtime_error(out.str());
-    }
-
-    std::optional<Shape> topk_output_shape;
-    if (const auto input_shape = known_shape_for(known_shapes, inputs[0]);
-        input_shape.has_value()) {
-      const auto rank = input_shape->size();
-      const auto axis_index = normalize_axis(parsed.axis, rank, "ArgPartition axis");
-      const auto axis_dim = input_shape->at(static_cast<size_t>(axis_index));
-      if (parsed.kth >= axis_dim) {
-        std::ostringstream out;
-        out << "[ir.lowering] unsupported ArgPartition kth " << parsed.kth
-            << " for axis dim " << axis_dim;
-        throw std::runtime_error(out.str());
-      }
-      axis_value = axis_index;
-      Shape shape = input_shape.value();
-      shape[static_cast<size_t>(axis_index)] = k_value;
-      topk_output_shape = shape;
-    }
-
-    const auto k_name = append_aux_int64_initializer(
-        initializers, used_tensor_names, node_index, "argpartition_k", {k_value});
-    const auto topk_values = unique_aux_tensor_name(
-        used_tensor_names, node_index, "argpartition_values");
-    const auto topk_indices = unique_aux_tensor_name(
-        used_tensor_names, node_index, "argpartition_indices");
-
-    std::vector<OrderedJson> lowered;
-    lowered.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_ArgPartitionTopK",
-        "TopK",
-        {inputs[0], k_name},
-        {topk_values, topk_indices},
-        OrderedJson::object(
-            {{"axis", axis_value}, {"largest", 0}, {"sorted", 0}})));
-    lowered.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_ArgPartitionCast",
-        "Cast",
-        {topk_indices},
-        outputs,
-        OrderedJson::object({{"to", "UINT32"}})));
-
-    const auto input_dtype = known_dtype_for(known_dtypes, inputs[0]);
-    if (topk_output_shape.has_value()) {
-      known_shapes[topk_values] = topk_output_shape.value();
-      known_shapes[topk_indices] = topk_output_shape.value();
-      known_shapes[outputs[0]] = topk_output_shape.value();
-    }
-    if (input_dtype.has_value()) {
-      known_dtypes[topk_values] = input_dtype.value();
-    }
-    known_dtypes[topk_indices] = "int64";
-    known_dtypes[outputs[0]] = "uint32";
-    return lowered;
-  }
-
   if (op == "ArgReduce") {
     // IR ArgReduce expects uint32 output; ONNX ArgMin/ArgMax return int64.
     const auto [arg_mode, arg_axis] = argreduce_mode_axis(arguments);
@@ -5658,6 +5475,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto arg_output =
         unique_aux_tensor_name(used_tensor_names, node_index, "argreduce");
 
+    known_dtypes[arg_output] = "int64";
+    assign_known_dtype_if_present(known_dtypes, outputs, "uint32");
     const auto arg_shape = infer_argreduce_keepdims_shape(
         known_shape_for(known_shapes, inputs[0]), arg_axis);
     if (arg_shape.has_value()) {
@@ -5667,19 +5486,15 @@ std::vector<OrderedJson> lower_onnx_node_default(
       }
     }
 
-    return {
-        build_onnx_node_spec(
-            "node_" + std::to_string(node_index) + "_" + arg_op.value(),
-            arg_op.value(),
-            inputs,
-            {arg_output},
-            OrderedJson::object({{"axis", arg_axis}, {"keepdims", 1}})),
-        build_onnx_node_spec(
-            "node_" + std::to_string(node_index) + "_CastUint32",
-            "Cast",
-            {arg_output},
-            outputs,
-            OrderedJson::object({{"to", "UINT32"}}))};
+    const auto input_dtype = known_dtype_for(known_dtypes, inputs[0]);
+    const auto data = input_dtype &&
+            (is_integer_dtype(*input_dtype) || *input_dtype == "bool")
+        ? integer_order_key(graph)
+        : inputs.front();
+    graph.emit(
+        *arg_op, {data}, {arg_output}, {{"axis", arg_axis}, {"keepdims", 1}});
+    graph.emit("Cast", {arg_output}, outputs, {{"to", "UINT32"}});
+    return std::move(graph.nodes);
   }
 
   if (op == "AsStrided") {
@@ -5742,12 +5557,25 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "ScatterAxis") {
-    infer_shape_dtype_from_input_tensor(
-        inputs[0],
-        known_shapes,
-        known_dtypes,
-        inferred_output_shape,
-        inferred_output_dtype);
+    if (inputs.size() != 3 || outputs.size() != 1) {
+      throw std::runtime_error("[ir.lowering] unsupported ScatterAxis arity");
+    }
+    if (attributes.contains("reduction") && lowering.opset < 16) {
+      throw std::runtime_error(
+          "[ir.lowering] unsupported ScatterAxis add before opset 16");
+    }
+    std::vector<OrderedJson> pre_nodes;
+    ensure_indices_input_is_int64(
+        node_index, "ScatterAxisIndices", "scatter_indices", inputs, 1,
+        pre_nodes, lowering);
+    assign_known_shape_if_present(
+        known_shapes, outputs, known_shape_for(known_shapes, inputs[0]));
+    assign_known_dtype_if_present(
+        known_dtypes, outputs, known_dtype_for(known_dtypes, inputs[0]));
+    pre_nodes.push_back(build_onnx_node_spec(
+        "node_" + std::to_string(node_index) + "_" + op_type,
+        op_type, inputs, outputs, attributes));
+    return pre_nodes;
   }
 
   if (
@@ -5779,7 +5607,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inferred_output_dtype = "bool";
   }
 
-  if (op == "LogicalAnd") {
+  if (op == "LogicalAnd" || op == "LogicalOr") {
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
             op,
@@ -5804,14 +5632,24 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "Equal") {
-    if (equal_nan_from_arguments(arguments)) {
-      throw std::runtime_error(
-          "[ir.lowering] unsupported Equal equal_nan=true; only equal_nan=false is supported");
-    }
-
     const auto lhs_dtype = known_dtype_for(known_dtypes, inputs[0]);
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
+    if (equal_nan_from_arguments(arguments) && promoted_dtype &&
+        is_floating_dtype(*promoted_dtype)) {
+      graph.check_arity(2);
+      const auto shape = infer_elementwise_output_shape(graph.shape(), graph.shape(1));
+      if (!shape) {
+        graph.unsupported("incompatible input shapes");
+      }
+      const auto lhs = graph.input_as(0, *promoted_dtype);
+      const auto rhs = graph.input_as(1, *promoted_dtype);
+      const auto both_nan = graph.apply(
+          "And", {graph.apply("IsNaN", {lhs}), graph.apply("IsNaN", {rhs})});
+      const auto equal = graph.apply("Equal", {lhs, rhs});
+      graph.output(graph.apply("Or", {equal, both_nan}), *shape, "bool");
+      return std::move(graph.nodes);
+    }
 
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
@@ -5840,6 +5678,31 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto lhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[2]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
+
+    // Older CPU execution providers lack Where for these integer types.
+    // Selecting in int64 and casting back preserves every bit, including
+    // the high bit of uint64, because no arithmetic is performed.
+    if (lhs_dtype && rhs_dtype &&
+        (promoted_dtype == "int8" || promoted_dtype == "int16" ||
+         promoted_dtype == "uint16" || promoted_dtype == "uint32" ||
+         promoted_dtype == "uint64")) {
+      const auto selected = graph.apply(
+          "Where",
+          {inputs[0], graph.input_as(1, "int64"), graph.input_as(2, "int64")});
+      graph.emit(
+          "Cast",
+          {selected},
+          outputs,
+          {{"to", onnx_dtype_symbol(*promoted_dtype)}});
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          infer_elementwise_output_shape(
+              known_shape_for(known_shapes, inputs[1]),
+              known_shape_for(known_shapes, inputs[2])));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return std::move(graph.nodes);
+    }
 
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
@@ -6283,7 +6146,7 @@ static OrderedJson ir_to_onnx_json_payload_impl(
   auto known_shapes = collect_known_tensor_shapes(payload);
   auto known_dtypes = collect_known_tensor_dtypes(payload);
   LoweringContext lowering{
-      initializers, used_tensor_names, known_shapes, known_dtypes};
+      initializers, used_tensor_names, known_shapes, known_dtypes, opset, &payload.at("nodes")};
 
   OrderedJson nodes = OrderedJson::array();
   const auto& source_nodes = payload.at("nodes");
@@ -6333,8 +6196,9 @@ OrderedJson ir_to_onnx_json_payload(
   return detail::ir_to_onnx_json_payload_impl(payload, opset, model_name);
 }
 
-OrderedJson ir_compatibility_report_payload(const OrderedJson& payload) {
-  return detail::ir_compatibility_report_payload_impl(payload);
+OrderedJson ir_compatibility_report_payload(
+    const OrderedJson& payload, int64_t opset) {
+  return detail::ir_compatibility_report_payload_impl(payload, opset);
 }
 
 OnnxBinaryArtifact build_onnx_binary_artifact_from_stub(

@@ -1,16 +1,15 @@
 [build-system]
 requires = [
   "scikit-build-core>=0.10",
-  "nanobind>=2.0",
 ]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "mlx-onnx"
-version = "0.30.7.3"
+version = "0.33.0.0"
 description = "Standalone IR/ONNX export library for MLX"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
   { name = "Alex Skryl", email = "rut216@gmail.com" },
   { name = "MLX ONNX Contributors" },
@@ -26,10 +25,10 @@ classifiers = [
   "Programming Language :: C++",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
@@ -39,9 +38,10 @@ dependencies = [
 [project.optional-dependencies]
 test = [
   "pytest>=8.0",
+  "einops>=0.8.2",
   "numpy",
-  "onnx",
-  "onnxruntime",
+  "onnx>=1.21",
+  "onnxruntime>=1.26",
 ]
 
 [project.urls]
@@ -52,25 +52,38 @@ Issues = "https://github.com/skryl/mlx-onnx/issues"
 [tool.scikit-build]
 wheel.packages = ["python/mlx_onnx"]
 install.components = ["python"]
+sdist.exclude = [
+  ".claude/**",
+  ".github/**",
+  ".pytest_cache/**",
+  "mlx-examples/**",
+  "mlx/**",
+  "prd/**",
+  "skills/**",
+]
 sdist.include = [
-  "CMakeLists.txt",
-  "LICENSE",
-  "README.md",
+  "/CMakeLists.txt",
+  "/LICENSE",
+  "/README.md",
+  "cmake/*.cmake",
   "include/**",
   "src/**",
-  "python/**",
+  "python/**/*.py",
+  "python/src/**",
   "mlx/CMakeLists.txt",
   "mlx/LICENSE",
   "mlx/ACKNOWLEDGMENTS.md",
   "mlx/mlx.pc.in",
   "mlx/cmake/**",
   "mlx/mlx/**",
+  "mlx/python/mlx/**/*.py",
+  "mlx/python/mlx/py.typed",
+  "mlx/python/mlx/_stub_patterns.txt",
+  "mlx/python/src/**",
 ]
 cmake.args = [
   "-DMLX_ONNX_BUILD_PYTHON_BINDINGS=ON",
   "-DMLX_ONNX_INSTALL_CPP_ARTIFACTS=OFF",
-  "-DCMAKE_C_COMPILER=/usr/bin/clang",
-  "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
 ]
 
 [tool.pytest.ini_options]

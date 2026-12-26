@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from typing import Sequence
-
-import numpy as np
-import pytest
+from collections.abc import Sequence
 
 import mlx_onnx as ir
-
+import numpy as np
+import pytest
 from _op_cases import build_case
 
 
@@ -61,21 +59,6 @@ def _assert_outputs_close(
         np.testing.assert_allclose(expected_arr, actual_arr, rtol=rtol, atol=atol)
 
 
-def _assert_random_outputs(actual_outputs, bounds: tuple[int, int]):
-    lower, upper = bounds
-    if len(actual_outputs) != 1:
-        raise AssertionError(
-            f"RandomBits case expects single output, got {len(actual_outputs)} outputs"
-        )
-    actual = np.asarray(actual_outputs[0])
-    if not np.issubdtype(actual.dtype, np.integer):
-        raise AssertionError(f"RandomBits output must be integer dtype, got {actual.dtype}")
-    if actual.min() < lower:
-        raise AssertionError(f"RandomBits output min {actual.min()} < expected lower {lower}")
-    if actual.max() >= upper:
-        raise AssertionError(f"RandomBits output max {actual.max()} >= expected upper {upper}")
-
-
 def run_case(case_id: str):
     case = build_case(case_id)
     model_name = f"unit_{case_id.lower()}"
@@ -91,21 +74,7 @@ def run_case(case_id: str):
             f"{case_id}: expected ONNX op '{expected_onnx_op}' in lowered graph, got {op_types}"
         )
 
-    try:
-        actual_outputs = _run_onnxruntime(case.payload, case.feeds, model_name=model_name)
-    except Exception as exc:
-        message = str(exc)
-        if case.random_bounds is not None and (
-            "NOT_IMPLEMENTED" in message or "Could not find an implementation" in message
-        ):
-            pytest.skip(f"{case_id}: ORT backend does not implement required random op: {message}")
-        raise
-    if case.random_bounds is not None:
-        _assert_random_outputs(actual_outputs, case.random_bounds)
-        return
-
-    if case.expected_outputs is None:
-        raise AssertionError(f"{case_id}: expected outputs missing for deterministic case")
+    actual_outputs = _run_onnxruntime(case.payload, case.feeds, model_name=model_name)
     _assert_outputs_close(
         case.expected_outputs, actual_outputs, rtol=case.rtol, atol=case.atol
     )

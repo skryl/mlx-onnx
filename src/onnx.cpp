@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -366,45 +368,6 @@ void collect_initializer_leaves(
   out.push_back(&value);
 }
 
-uint16_t float32_to_float16_bits(float value) {
-  uint32_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-
-  const uint32_t sign = (bits >> 16) & 0x8000U;
-  int32_t exponent = static_cast<int32_t>((bits >> 23) & 0xffU) - 127 + 15;
-  uint32_t mantissa = bits & 0x7fffffU;
-
-  if (exponent <= 0) {
-    if (exponent < -10) {
-      return static_cast<uint16_t>(sign);
-    }
-    mantissa |= 0x800000U;
-    const uint32_t shift = static_cast<uint32_t>(14 - exponent);
-    uint32_t half_mantissa = mantissa >> shift;
-    if ((mantissa >> (shift - 1)) & 1U) {
-      half_mantissa += 1U;
-    }
-    return static_cast<uint16_t>(sign | half_mantissa);
-  }
-
-  if (exponent >= 0x1f) {
-    return static_cast<uint16_t>(sign | 0x7c00U);
-  }
-
-  uint16_t half = static_cast<uint16_t>(
-      sign | (static_cast<uint32_t>(exponent) << 10) | (mantissa >> 13));
-  if (mantissa & 0x00001000U) {
-    half = static_cast<uint16_t>(half + 1U);
-  }
-  return half;
-}
-
-uint16_t float32_to_bfloat16_bits(float value) {
-  uint32_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-  return static_cast<uint16_t>((bits + 0x00008000U) >> 16);
-}
-
 template <typename T>
 void append_le_bytes(std::string& out, T value) {
   std::array<char, sizeof(T)> bytes{};
@@ -534,6 +497,12 @@ std::string tensor_raw_integer_initializer(
   std::string raw;
   raw.reserve(expected * sizeof(IntegerType));
   for (const auto* item : leaves) {
+    if constexpr (std::is_same_v<IntegerType, uint64_t>) {
+      if (item->is_number_unsigned()) {
+        append_le_bytes(raw, item->get<uint64_t>());
+        continue;
+      }
+    }
     append_le_bytes<IntegerType>(
         raw, static_cast<IntegerType>(normalized_integer_scalar(*item, label)));
   }
@@ -543,6 +512,14 @@ std::string tensor_raw_integer_initializer(
 double numeric_initializer_leaf(
     const OrderedJson& value,
     const std::string& numeric_error_message) {
+  if (value.is_string()) {
+    if (value == "-Infinity")
+      return -std::numeric_limits<double>::infinity();
+    if (value == "Infinity")
+      return std::numeric_limits<double>::infinity();
+    if (value == "NaN")
+      return std::numeric_limits<double>::quiet_NaN();
+  }
   if (!json_is_numeric(value)) {
     throw std::invalid_argument(numeric_error_message);
   }
@@ -597,7 +574,7 @@ std::string tensor_raw_float16_initializer(
   for (const auto* item : leaves) {
     const float value = static_cast<float>(numeric_initializer_leaf(
         *item, "float16 initializer values must be numeric"));
-    append_le_bytes<uint16_t>(raw, float32_to_float16_bits(value));
+    append_le_bytes<uint16_t>(raw, std::bit_cast<uint16_t>(static_cast<mlx::core::float16_t>(value)));
   }
   return raw;
 }
@@ -610,7 +587,7 @@ std::string tensor_raw_bfloat16_initializer(
   for (const auto* item : leaves) {
     const float value = static_cast<float>(numeric_initializer_leaf(
         *item, "bfloat16 initializer values must be numeric"));
-    append_le_bytes<uint16_t>(raw, float32_to_bfloat16_bits(value));
+    append_le_bytes<uint16_t>(raw, std::bit_cast<uint16_t>(static_cast<mlx::core::bfloat16_t>(value)));
   }
   return raw;
 }
@@ -632,6 +609,18 @@ std::string tensor_raw_complex64_initializer(
 std::string tensor_raw_bytes_from_initializer(
     const OnnxInitializerModel& tensor) {
   const size_t expected = expected_initializer_value_count(tensor.shape);
+  // Direct binary exports carry little-endian float weights as bytes.
+  // Graph IR and ONNX JSON clients continue to supply numeric leaves.
+  if (tensor.values.is_binary()) {
+    const auto& data = tensor.values.get_binary();
+    const auto& dtype = tensor.dtype;
+    const size_t width = dtype == "float32" ? 4 : dtype == "float64" ? 8 :
+        (dtype == "float16" || dtype == "bfloat16") ? 2 : 0;
+    if (!width || data.size() % width || data.size() / width != expected) {
+      throw std::invalid_argument("invalid byte length for " + tensor.name);
+    }
+    return std::string(data.begin(), data.end());
+  }
 
   std::vector<const OrderedJson*> leaves;
   collect_initializer_leaves(tensor.values, leaves);
@@ -860,7 +849,8 @@ std::string pb_encode_attribute(
   std::string out;
   pb_write_string_field(out, 1, name);
 
-  if (op_type == "Cast" && name == "to" && value.is_string()) {
+  if ((op_type == "Cast" || op_type == "BitCast") && name == "to" &&
+      value.is_string()) {
     const int cast_to =
         onnx_elem_type_from_symbol_lookup(value.get<std::string>());
     pb_write_varint_field(out, 20, 2);

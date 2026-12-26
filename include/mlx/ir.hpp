@@ -43,6 +43,9 @@ MLX_API std::string ir_to_onnx(
 
 MLX_API std::string ir_compatibility_report_json(
     const std::string& ir_json);
+MLX_API std::string ir_compatibility_report_json(
+    const std::string& ir_json,
+    int64_t opset);
 
 MLX_API std::string export_ir_json(
     const IrCaptureFunction& fun,
@@ -55,6 +58,12 @@ MLX_API std::string export_onnx_compatibility_report_json(
     const mlx::core::Args& args,
     const mlx::core::Kwargs& kwargs,
     bool shapeless);
+MLX_API std::string export_onnx_compatibility_report_json(
+    const IrCaptureFunction& fun,
+    const mlx::core::Args& args,
+    const mlx::core::Kwargs& kwargs,
+    bool shapeless,
+    int64_t opset);
 
 MLX_API std::string export_onnx_json(
     const IrCaptureFunction& fun,
