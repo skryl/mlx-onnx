@@ -2,6 +2,7 @@
 #include "fp8.hpp"
 
 #include "mlx/array.h"
+#include "mlx/fast_primitives.h"
 #include "mlx/ops.h"
 #include "mlx/primitives.h"
 
@@ -193,6 +194,57 @@ logcumsumexp(mx::array value, const mx::Scan& scan, mx::Stream stream) {
   return value;
 }
 
+// For fused MLX kernels, the public vmap transform invokes MLX's own
+// unfused implementation. A singleton mapped dimension keeps the original
+// shapes and preserves settings (e.g. state_at) absent from the IR state.
+bool expand_fused(std::string_view name) {
+  return name == "CrossEntropy" || name == "CrossEntropyVJP" ||
+      name == "GatedDeltaUpdate" || name == "GatedDeltaUpdateVJP" ||
+      name == "RMSNorm" || name == "RMSNormVJP" || name == "LayerNormVJP" ||
+      name == "ScaledDotProductAttention" ||
+      name == "ScaledDotProductAttentionVJP";
+}
+
+Arrays expand_kernel(mx::Primitive& op, const Arrays& inputs) {
+  if (std::string_view(op.name()) == "Quantize") {
+    const auto [_, group, bits, mode, dequantize] =
+        static_cast<const mx::fast::Quantize&>(op).state();
+    std::optional<mx::array> global_scale;
+    if (inputs.size() == 2) {
+      global_scale = inputs[1];
+    }
+    return mx::quantize(
+        inputs.at(0),
+        group,
+        bits,
+        mode_name(mode),
+        global_scale,
+        mx::Device(mx::Device::cpu));
+  }
+  if (std::string_view(op.name()) == "GatedDeltaUpdateVJP") {
+    if (inputs.size() != 8) {
+      throw std::invalid_argument(
+          "[export_ir] unexpected GatedDeltaUpdateVJP input count");
+    }
+    // The fused VJP carries the forward fallback. Differentiate it with
+    // respect to its six primals using the two upstream cotangents.
+    return op.vjp(
+        Arrays(inputs.begin(), inputs.begin() + 6),
+        {inputs.at(6), inputs.at(7)},
+        {0, 1, 2, 3, 4, 5},
+        {});
+  }
+  Arrays mapped;
+  for (const auto& input : inputs) {
+    mapped.push_back(mx::expand_dims(input, 0, op.stream()));
+  }
+  auto [values, axes] = op.vmap(mapped, std::vector<int>(mapped.size(), 0));
+  for (size_t i = 0; i < values.size(); ++i) {
+    values[i] = mx::squeeze(values[i], axes.at(i), op.stream());
+  }
+  return values;
+}
+
 // MLX 0.33's native exporter cannot serialize some built-in primitives.
 // Rewrite those nodes before its tracing pass finishes. Rebuild only consumers
 // of replaced tensors, preserving shared subgraphs and multi-output ordering.
@@ -222,7 +274,11 @@ Arrays normalize_subgraph(Arrays outputs, const Arrays& boundaries) {
     }
     auto& primitive = a.primitive();
     const std::string_view name = primitive.name();
-    const bool rewrite = name == "QQMatmul" || name == "GatherQQMM" ||
+    // FP4/FP8 quantization is fused on Metal/CUDA and decomposed on CPU.
+    const bool fused =
+        expand_fused(name) || (name == "Quantize" && a.siblings().size() == 1);
+    const bool rewrite = fused || name == "Contiguous" ||
+        name == "BitwiseInvert" || name == "QQMatmul" || name == "GatherQQMM" ||
         name == "ToFP8" || name == "FromFP8" || name == "GroupedMM" ||
         name == "SegmentedMM" || name == "CumLogAddExp";
     if (!rewrite && replaced.empty())
@@ -235,11 +291,42 @@ Arrays normalize_subgraph(Arrays outputs, const Arrays& boundaries) {
         changed = true;
       }
     }
-    if (name == "QQMatmul" || name == "GatherQQMM") {
+    if (fused) {
+      const auto original = a.outputs();
+      auto results = expand_kernel(primitive, inputs);
+      if (name == "Quantize") {
+        results = normalize_subgraph(std::move(results), inputs);
+      }
+      // The extra training-only logsumexp is consumed only by the fused
+      // attention VJP. MLX's fallback recomputes it during differentiation.
+      if (results.size() != original.size() &&
+          !(name == "ScaledDotProductAttention" && results.size() == 1 &&
+            original.size() == 2)) {
+        throw std::runtime_error(
+            "[export_ir] unexpected output count in " + std::string(name));
+      }
+      for (size_t i = 0; i < results.size(); ++i) {
+        if (results[i].shape() != original[i].shape() ||
+            results[i].dtype() != original[i].dtype()) {
+          throw std::runtime_error(
+              "[export_ir] incompatible fallback output in " +
+              std::string(name));
+        }
+        replaced.emplace(original[i].id(), std::move(results[i]));
+      }
+    } else if (name == "QQMatmul" || name == "GatherQQMM") {
       auto product = qqmm(inputs, primitive, name == "GatherQQMM");
       // The expansion itself can contain FP8 conversions. Never traverse
       // the already normalized inputs of a large model a second time.
       replaced.emplace(a.id(), normalize_subgraph({product}, inputs).front());
+    } else if (name == "Contiguous") {
+      // ONNX tensors have no observable physical layout.
+      replaced.emplace(a.id(), mx::copy(inputs.at(0), primitive.stream()));
+    } else if (name == "BitwiseInvert") {
+      replaced.emplace(
+          a.id(),
+          mx::bitwise_xor(
+              inputs.at(0), mx::array(-1, a.dtype()), primitive.stream()));
     } else if (name == "ToFP8") {
       replaced.emplace(a.id(), to_fp8(inputs.at(0), primitive.stream()));
     } else if (name == "FromFP8") {

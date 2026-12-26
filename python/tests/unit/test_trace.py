@@ -80,3 +80,11 @@ def test_segmented_mm(tmp_path, shape):
     assert_export(
         tmp_path, mx.segmented_mm, x, y, mx.zeros_like(ranges), feeds=(x, y, ranges)
     )
+
+
+@pytest.mark.parametrize("dtype", [mx.uint8, mx.int16, mx.uint32, mx.int32, mx.uint64])
+def test_contiguous_and_invert(tmp_path, dtype):
+    def f(x):
+        return mx.contiguous(x.T), mx.bitwise_invert(x)
+
+    assert_export(tmp_path, f, mx.arange(24, dtype=dtype).reshape(2, 12))
