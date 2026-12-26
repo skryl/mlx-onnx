@@ -117,10 +117,34 @@ def test_quantized_matmul(tmp_path, mode, bits, transpose):
     def f(x, *parts):
         return mx.quantized_matmul(x, *parts, bits=bits, mode=mode, transpose=transpose)
 
-    w = matrix(5, 64)
+    # The Metal vector-matrix kernel handles K in tiles of 32.
+    rows = 32 if mode == "mxfp8" and not transpose else 5
+    w = matrix(rows, 64)
     q = mx.quantize(w, bits=bits, mode=mode)
-    x = matrix(2, 64 if transpose else 5)
+    x = matrix(2, 64 if transpose else rows)
     assert_export(tmp_path, f, x, *q, rtol=1e-4, atol=1e-5)
+
+
+def test_mxfp8_matmul_partial_tile(tmp_path):
+    def f(x, w, scales):
+        return mx.quantized_matmul(x, w, scales, mode="mxfp8", transpose=False)
+
+    # For K < 32 the MLX 0.33 Metal kernel can return NaNs for finite
+    # inputs. Check the exported operation against the dense product.
+    def reference(x, w, scales):
+        return x @ mx.dequantize(w, scales, mode="mxfp8", dtype=x.dtype)
+
+    x = matrix(2, 5)
+    q = mx.quantize(matrix(5, 64), mode="mxfp8")
+    assert_export(
+        tmp_path,
+        f,
+        x,
+        *q,
+        reference=reference if mx.default_device() == mx.gpu else None,
+        rtol=1e-4,
+        atol=1e-5,
+    )
 
 
 @pytest.mark.parametrize("mode", ["affine", *MODES])

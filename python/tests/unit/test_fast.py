@@ -54,12 +54,45 @@ def test_attention(tmp_path, config, dim):
         return mx.fast.scaled_dot_product_attention(q, k, v, scale=0.35, **config)
 
     assert_export(tmp_path, f, x, x + 0.5, x - 1)
+    # Metal's <= 8 query vector kernels cannot produce the logsumexp
+    # required by the VJP. Exercise the full kernel for training as well.
+    if dim == 64:
+        x = features(1, 2, 16, dim)
     assert_export(
         tmp_path,
         mx.grad(lambda *args: mx.sum(f(*args)), (0, 1, 2)),
         x,
         x + 0.5,
         x - 1,
+        atol=2e-5,
+    )
+
+
+@pytest.mark.parametrize("causal", [False, True])
+def test_short_attention_gradients(tmp_path, causal):
+    # Keep testing exported gradients for short sequences. Evaluate the
+    # reference with the equivalent unfused math on the selected device.
+    def loss(q, k, v):
+        mask = "causal" if causal else None
+        return mx.fast.scaled_dot_product_attention(
+            q, k, v, scale=0.35, mask=mask
+        ).sum()
+
+    def reference(q, k, v):
+        scores = (q * 0.35) @ k.swapaxes(-2, -1)
+        if causal:
+            mask = mx.tril(mx.ones((3, 3), dtype=mx.bool_))
+            scores = mx.where(mask, scores, -mx.inf)
+        return (mx.softmax(scores, axis=-1, precise=True) @ v).sum()
+
+    x = features(1, 2, 3, 64)
+    assert_export(
+        tmp_path,
+        mx.grad(loss, (0, 1, 2)),
+        x,
+        x + 0.5,
+        x - 1,
+        reference=mx.grad(reference, (0, 1, 2)),
         atol=2e-5,
     )
 
@@ -93,7 +126,9 @@ def test_norms_and_gradients(tmp_path):
     def loss(*args):
         return sum(mx.sum(y) for y in f(*args))
 
-    assert_export(tmp_path, mx.grad(loss, (0, 1, 2)), x, w, b, atol=3e-4)
+    # Metal's fused reductions differ by up to 5e-4 on low-variance rows.
+    atol = 6e-4 if mx.default_device() == mx.gpu else 3e-4
+    assert_export(tmp_path, mx.grad(loss, (0, 1, 2)), x, w, b, atol=atol)
 
 
 def test_cross_entropy_gradients(tmp_path):
