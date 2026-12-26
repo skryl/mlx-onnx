@@ -45,6 +45,13 @@ row-major order, which is what the MLX reader expects. The file format is
 unchanged. To correct a previously affected export, write a new file from
 the original model weights.
 
+For integer floor division, remainder and `divmod`, the bundled CPU and
+Metal kernels and the exported ONNX graphs agree at the integer limits.
+Division by zero gives a zero quotient and returns the dividend as the
+remainder. Dividing the minimum signed value by `-1` wraps to that same
+value with zero remainder. These guards prevent a CPU arithmetic trap and
+avoid device-dependent results on Metal.
+
 ## Python quickstart
 
 ```python

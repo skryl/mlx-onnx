@@ -13,7 +13,7 @@ otherwise valid ONNX operator and dtype.
 | --- | --- |
 | `Add`, `Subtract`, `Multiply`, `Divide`, `Power`, `Square` | `Add`, `Sub`, `Mul`, `Div`, `Pow` and multiplication by the same operand |
 | `Abs`, `Negative`, `Maximum`, `Minimum`, `Sign`, `Ceil`, `Floor`, `Round` | Elementwise arithmetic and rounding |
-| `FloorDivide`, `Remainder`, `DivMod` | Integer division with sign correction or floating-point division and remainder. `DivMod` returns both results. |
+| `FloorDivide`, `Remainder`, `DivMod` | Integer division with sign correction or floating-point division and remainder. For a zero integer divisor, the quotient is zero and the remainder is the dividend. The minimum signed integer divided by `-1` wraps to the minimum value with zero remainder. `DivMod` returns both results. |
 | `SignBit` | Sign and negative-zero detection. Use opset 26 for bit-exact floating-point signs, including negative NaNs. |
 | `Exp`, `Expm1`, `Log`, `Log1p`, `LogAddExp`, `LogSumExp` | Exponentials, natural and scaled logarithms, stable log-addition and `ReduceLogSumExp` |
 | `Sqrt`, `Erf`, `ErfInv` | Square root, error function and a numerical approximation of the inverse error function |

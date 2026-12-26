@@ -19,12 +19,27 @@ def test_floor_divide_remainder_and_divmod(tmp_path, dtype):
     assert_export(tmp_path, fun, x, y)
 
 
-@pytest.mark.parametrize("dtype", [mx.int8, mx.uint16, mx.uint32, mx.int64, mx.uint64])
+@pytest.mark.parametrize(
+    "dtype",
+    [mx.int8, mx.uint8, mx.int16, mx.uint16, mx.int32, mx.uint32, mx.int64, mx.uint64],
+)
 def test_integer_division_including_zero_and_large_values(tmp_path, dtype):
-    largest = mx.iinfo(dtype).max
-    x = mx.array(np.array([largest, 7, 9, 6], dtype=np.uint64), dtype)
-    y = mx.array([3, 2, 0, 2], dtype)
-    assert_export(tmp_path, lambda a, b: (a // b, a % b), x, y)
+    def fun(a, b):
+        return a // b, a % b, *mx.divmod(a, b)
+
+    info = mx.iinfo(dtype)
+    signed = info.min < 0
+    # Exercise both vector lanes and a scalar tail. In particular, check
+    # zero divisors and the signed division that can trap on x86.
+    nums = [info.max, 7, 9, info.min, info.min] * 5
+    denoms = [3, 2, 0, -1 if signed else 1, 0] * 5
+    quotient = [info.max // 3, 3, 0, info.min, 0] * 5
+    remainder = [info.max % 3, 1, 9, 0, info.min] * 5
+    x = mx.array(np.array(nums, dtype=np.int64 if signed else np.uint64), dtype)
+    y = mx.array(denoms, dtype)
+    for result, expected in zip(fun(x, y), (quotient, remainder) * 2, strict=True):
+        assert result.tolist() == expected
+    assert_export(tmp_path, fun, x, y)
 
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.float32])
