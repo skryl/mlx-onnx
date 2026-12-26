@@ -113,6 +113,45 @@ void scatter_windows(
   graph.output(result, shape, graph.dtype());
 }
 
+void lower_masked_scatter(Subgraph& graph) {
+  graph.check_arity(3);
+  const auto& shape = graph.shape();
+  if (shape.empty() || graph.shape(1) != shape || graph.dtype(1) != "bool" ||
+      graph.shape(2).empty() || graph.shape(2)[0] != shape[0]) {
+    graph.unsupported("incompatible batch, mask or update shape");
+  }
+  const auto& dtype = graph.dtype();
+  const auto& source = graph.node.inputs[0];
+  if (std::find(shape.begin(), shape.end(), 0) != shape.end() ||
+      std::find(graph.shape(2).begin(), graph.shape(2).end(), 0) !=
+          graph.shape(2).end()) {
+    graph.output(source, shape, dtype);
+    return;
+  }
+
+  // Each batch starts consuming values at index zero. Unselected positions
+  // must use a safe index even when all the updates have already been used.
+  const auto flat = graph.ints({shape[0], -1});
+  const auto& mask = graph.node.inputs[1];
+  const auto mask_flat = graph.apply("Reshape", {mask, flat});
+  const auto indices = graph.apply(
+      "CumSum",
+      {graph.cast(mask_flat, "int64"), graph.scalar("int64", 1)},
+      {{"exclusive", 1}});
+  const auto safe =
+      graph.apply("Where", {mask_flat, indices, graph.scalar("int64", 0)});
+  const auto compute = dtype == "bool" ? "int32" : dtype;
+  const auto values =
+      graph.apply("Reshape", {graph.input_as(2, compute), flat});
+  const auto selected =
+      graph.apply("GatherElements", {values, safe}, {{"axis", 1}});
+  const auto updates = graph.apply("Reshape", {selected, graph.ints(shape)});
+  const auto result =
+      graph.apply("Where", {mask, updates, graph.input_as(0, compute)});
+  graph.output(
+      compute == dtype ? result : graph.cast(result, dtype), shape, dtype);
+}
+
 void lower_scatter(Subgraph& graph) {
   const auto& args = graph.node.arguments;
   if (args.size() != 2 || graph.node.inputs.size() < 3) {
@@ -177,6 +216,8 @@ void lower_dynamic_slice(Subgraph& graph, bool update) {
 bool lower_scatter_or_slice(Subgraph& graph) {
   if (graph.node.op == "Scatter") {
     lower_scatter(graph);
+  } else if (graph.node.op == "MaskedScatter") {
+    lower_masked_scatter(graph);
   } else if (
       graph.node.op == "DynamicSlice" ||
       graph.node.op == "DynamicSliceUpdate") {

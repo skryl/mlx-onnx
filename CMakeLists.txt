@@ -86,6 +86,7 @@ add_library(
   src/subgraph.cpp
   src/indexing.cpp
   src/math.cpp
+  src/reductions.cpp
   src/random.cpp
   src/scatter.cpp
   src/mappings.cpp

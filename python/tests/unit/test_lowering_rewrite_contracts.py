@@ -569,7 +569,9 @@ def test_expm1_rewrite_contract_and_parity():
 def test_logaddexp_rewrite_contract_and_parity():
     case = build_case("LogAddExp")
     stub = _stub(case.payload, model_name="contract_logaddexp")
-    assert _op_types(stub) == ["Max", "Sub", "Sub", "Exp", "Exp", "Add", "Log", "Add"]
+    assert _op_types(stub) == [
+        "Max", "Sub", "Abs", "Neg", "Exp", "Add", "Log", "Add", "IsInf", "Where"
+    ]
 
     out = _run_ort(case.payload, case.feeds, model_name="parity_logaddexp")
     _assert_close(case.expected_outputs[0], out[0])
