@@ -96,3 +96,63 @@ def test_gather_qqmm(tmp_path, mode, packed):
         reference=reference,
         atol=1e-5,
     )
+
+
+@pytest.mark.parametrize("bits", AFFINE_BITS)
+@pytest.mark.parametrize("group", [32, 64, 128])
+def test_affine_quantize(tmp_path, bits, group):
+    def f(x):
+        return mx.quantize(x, bits=bits, group_size=group)
+
+    zeros = mx.zeros((1, 128))
+    x = mx.concatenate([matrix(2, 128), zeros, zeros - 2.0, zeros + 2.0], axis=0)
+    assert_export(tmp_path, f, x)
+
+
+@pytest.mark.parametrize(
+    "mode,bits", [("affine", b) for b in AFFINE_BITS] + [(m, None) for m in MODES]
+)
+@pytest.mark.parametrize("transpose", [True, False])
+def test_quantized_matmul(tmp_path, mode, bits, transpose):
+    def f(x, *parts):
+        return mx.quantized_matmul(x, *parts, bits=bits, mode=mode, transpose=transpose)
+
+    w = matrix(5, 64)
+    q = mx.quantize(w, bits=bits, mode=mode)
+    x = matrix(2, 64 if transpose else 5)
+    assert_export(tmp_path, f, x, *q, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize("mode", ["affine", *MODES])
+def test_gather_qmm(tmp_path, mode):
+    def f(x, li, ri, *weights):
+        return mx.gather_qmm(x, *weights, lhs_indices=li, rhs_indices=ri, mode=mode)
+
+    x = matrix(3, 2, 64)
+    q = mx.quantize(matrix(2, 4, 64), mode=mode)
+    li = mx.array([1, 2, 0])
+    ri = mx.array([0, 1, 1])
+    assert_export(
+        tmp_path, f, x, li, ri, *q, feeds=(x, ri, li % 2, *q), atol=1e-5, rtol=1e-4
+    )
+
+
+@pytest.mark.parametrize("dtype", [mx.float16, mx.float32])
+def test_affine_quantizer_feeds_matmul(tmp_path, dtype):
+    def f(x, w):
+        return mx.quantized_matmul(
+            x, *mx.quantize(w, group_size=32, bits=4), group_size=32, bits=4
+        )
+
+    x = matrix(2, 64).astype(dtype)
+    w = matrix(5, 64).astype(dtype)
+    atol = 0.01 if dtype == mx.float16 else 1e-5
+    assert_export(tmp_path, f, x, w, atol=atol, rtol=atol)
+
+
+def test_quantized_layer_with_captured_weights(tmp_path):
+    from mlx import nn
+
+    model = nn.QuantizedLinear(64, 16, bits=4)
+    mx.eval(model.parameters())
+    assert_export(tmp_path, model, matrix(3, 2, 64), rtol=1e-4, atol=1e-5)

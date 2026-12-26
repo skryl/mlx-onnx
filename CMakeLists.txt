@@ -89,6 +89,7 @@ add_library(
   src/math.cpp
   src/reductions.cpp
   src/layout.cpp
+  src/quantization.cpp
   src/random.cpp
   src/scatter.cpp
   src/mappings.cpp

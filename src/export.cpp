@@ -409,6 +409,11 @@ OrderedJson export_ir_payload(
         if (*op_name == "Arange" && node_output_infos && node_output_infos->size() == 1) {
           node_arguments.push_back(dtype_to_string(std::get<2>(node_output_infos->front())));
         }
+        // Unlike affine dequantization, FP4 and FP8 scales do not encode
+        // the requested output dtype.
+        if (*op_name == "Quantize" && node_output_infos && node_output_infos->size() == 1) {
+          node_arguments.push_back(dtype_to_string(std::get<2>(node_output_infos->front())));
+        }
         node["arguments"] = std::move(node_arguments);
 
         graph_nodes.push_back(std::move(node));

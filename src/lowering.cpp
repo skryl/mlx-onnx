@@ -2893,7 +2893,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
     return std::move(graph.nodes);
   }
   if (lower_math(graph) || lower_indexing(graph) || lower_reductions(graph) ||
-      lower_layout(graph) || lower_scatter_or_slice(graph)) {
+      lower_layout(graph) || lower_quantization(graph) || lower_scatter_or_slice(graph)) {
     return std::move(graph.nodes);
   }
   const auto& op = parsed_node.op;
