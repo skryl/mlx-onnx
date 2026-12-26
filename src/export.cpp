@@ -3,6 +3,8 @@
 #include "detail.hpp"
 #include "json.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -10,6 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -47,225 +51,81 @@ OrderedJson capture_build_nested_json_array(
   return out;
 }
 
-template <typename ValueAt>
-OrderedJson capture_build_flat_json_array(size_t size, ValueAt value_at) {
-  OrderedJson out = OrderedJson::array();
-  for (size_t i = 0; i < size; ++i) {
-    out.push_back(value_at(i));
-  }
-  return out;
-}
-
 OrderedJson capture_json_shape_from_mx_shape(const mx::Shape& shape) {
-  OrderedJson out = OrderedJson::array();
-  for (size_t dim : shape) {
-    out.push_back(dim);
-  }
-  return out;
+  // Primitive state can include -1 (inferred reshape) and negative slice bounds.
+  return OrderedJson(shape);
 }
 
-OrderedJson capture_json_scalar_from_array(const mx::array& array) {
+enum class ConstantFormat { Json, Binary, Metadata };
+
+OrderedJson json_float(double value) {
+  if (std::isnan(value)) {
+    return "NaN";
+  }
+  if (std::isinf(value)) {
+    return value < 0 ? "-Infinity" : "Infinity";
+  }
+  return value;
+}
+
+template <typename T>
+OrderedJson capture_values(const mx::array& array) {
+  const auto* data = array.data<T>();
+  size_t index = 0;
+  return capture_build_nested_json_array(
+      array.shape(), 0, index, [&](size_t i) -> OrderedJson {
+        if constexpr (std::is_integral_v<T>) {
+          return data[i];
+        } else {
+          return json_float(static_cast<double>(data[i]));
+        }
+      });
+}
+
+OrderedJson capture_constant(const mx::array& source, ConstantFormat format) {
+  if (format == ConstantFormat::Metadata) {
+    return nullptr;
+  }
+  auto array = mx::contiguous(source);
+  array.eval();
+  // The direct ONNX writer accepts raw weights. bfloat16 is promoted to
+  // float32 by the exporter, so it still needs numerical conversion.
+  if (format == ConstantFormat::Binary &&
+      std::endian::native == std::endian::little &&
+      (array.dtype() == mx::float16 || array.dtype() == mx::float32 ||
+       array.dtype() == mx::float64) && array.size()) {
+    const auto* data = array.data<uint8_t>();
+    return OrderedJson::binary({data, data + array.nbytes()});
+  }
   switch (array.dtype()) {
     case mx::bool_:
-      return OrderedJson(array.item<bool>());
+      return capture_values<bool>(array);
     case mx::uint8:
-      return OrderedJson(array.item<uint8_t>());
+      return capture_values<uint8_t>(array);
     case mx::uint16:
-      return OrderedJson(array.item<uint16_t>());
+      return capture_values<uint16_t>(array);
     case mx::uint32:
-      return OrderedJson(array.item<uint32_t>());
+      return capture_values<uint32_t>(array);
     case mx::uint64:
-      return OrderedJson(array.item<uint64_t>());
+      return capture_values<uint64_t>(array);
     case mx::int8:
-      return OrderedJson(array.item<int8_t>());
+      return capture_values<int8_t>(array);
     case mx::int16:
-      return OrderedJson(array.item<int16_t>());
+      return capture_values<int16_t>(array);
     case mx::int32:
-      return OrderedJson(array.item<int32_t>());
+      return capture_values<int32_t>(array);
     case mx::int64:
-      return OrderedJson(array.item<int64_t>());
+      return capture_values<int64_t>(array);
     case mx::float16:
-      return OrderedJson(static_cast<double>(array.item<mx::float16_t>()));
+      return capture_values<mx::float16_t>(array);
     case mx::bfloat16:
-      return OrderedJson(static_cast<double>(array.item<mx::bfloat16_t>()));
+      return capture_values<mx::bfloat16_t>(array);
     case mx::float32:
-      return OrderedJson(static_cast<double>(array.item<float>()));
+      return capture_values<float>(array);
     case mx::float64:
-      return OrderedJson(array.item<double>());
+      return capture_values<double>(array);
     default:
       throw std::runtime_error("unsupported dtype for graph ir constant conversion");
-  }
-}
-
-OrderedJson capture_json_values_from_array(const mx::array& source) {
-  mx::array array = source;
-  if (array.ndim() == 0) {
-    array.eval();
-    return capture_json_scalar_from_array(array);
-  }
-
-  if (array.ndim() == 1) {
-    array.eval();
-    const size_t size = array.size();
-    switch (array.dtype()) {
-      case mx::bool_: {
-        const bool* data = array.data<bool>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint8: {
-        const uint8_t* data = array.data<uint8_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint16: {
-        const uint16_t* data = array.data<uint16_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint32: {
-        const uint32_t* data = array.data<uint32_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint64: {
-        const uint64_t* data = array.data<uint64_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int8: {
-        const int8_t* data = array.data<int8_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int16: {
-        const int16_t* data = array.data<int16_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int32: {
-        const int32_t* data = array.data<int32_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int64: {
-        const int64_t* data = array.data<int64_t>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::float16: {
-        const mx::float16_t* data = array.data<mx::float16_t>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-      }
-      case mx::bfloat16: {
-        const mx::bfloat16_t* data = array.data<mx::bfloat16_t>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-      }
-      case mx::float32: {
-        const float* data = array.data<float>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-      }
-      case mx::float64: {
-        const double* data = array.data<double>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      default:
-        throw std::runtime_error(
-            "unsupported dtype for graph ir constant conversion");
-    }
-  }
-
-  const mx::Shape shape = array.shape();
-  mx::array flat =
-      mx::reshape(array, mx::Shape{static_cast<mx::ShapeElem>(array.size())});
-  flat.eval();
-
-  size_t idx = 0;
-  switch (flat.dtype()) {
-    case mx::bool_: {
-      const bool* data = flat.data<bool>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint8: {
-      const uint8_t* data = flat.data<uint8_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint16: {
-      const uint16_t* data = flat.data<uint16_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint32: {
-      const uint32_t* data = flat.data<uint32_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint64: {
-      const uint64_t* data = flat.data<uint64_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int8: {
-      const int8_t* data = flat.data<int8_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int16: {
-      const int16_t* data = flat.data<int16_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int32: {
-      const int32_t* data = flat.data<int32_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int64: {
-      const int64_t* data = flat.data<int64_t>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::float16: {
-      const mx::float16_t* data = flat.data<mx::float16_t>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-    }
-    case mx::bfloat16: {
-      const mx::bfloat16_t* data = flat.data<mx::bfloat16_t>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-    }
-    case mx::float32: {
-      const float* data = flat.data<float>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
-    }
-    case mx::float64: {
-      const double* data = flat.data<double>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    default:
-      throw std::runtime_error(
-          "unsupported dtype for graph ir constant conversion");
   }
 }
 
@@ -399,12 +259,14 @@ OrderedJson export_ir_payload(
     const IrCaptureFunction& fun,
     const mx::Args& args,
     const mx::Kwargs& kwargs,
-    bool shapeless) {
+    bool shapeless,
+    ConstantFormat format = ConstantFormat::Json) {
   OrderedJson graph_inputs = OrderedJson::array();
   OrderedJson keyword_inputs = OrderedJson::array();
   OrderedJson graph_outputs = OrderedJson::array();
   OrderedJson graph_constants = OrderedJson::array();
   OrderedJson graph_nodes = OrderedJson::array();
+  std::unordered_map<std::string, std::string> aliases;
 
   mx::export_function(
       [&](const mx::ExportCallbackInput& data) {
@@ -460,7 +322,7 @@ OrderedJson export_ir_payload(
               entry["name"] = name;
               entry["shape"] = capture_json_shape_from_mx_shape(arr.shape());
               entry["dtype"] = dtype_to_string(arr.dtype());
-              entry["values"] = capture_json_values_from_array(arr);
+              entry["values"] = capture_constant(arr, format);
               graph_constants.push_back(std::move(entry));
             }
           }
@@ -485,6 +347,12 @@ OrderedJson export_ir_payload(
         if (node_input_infos != nullptr) {
           node_inputs = capture_json_tensor_names_from_graph_tensors(*node_input_infos);
         }
+        for (auto& input : node_inputs) {
+          if (auto it = aliases.find(input.get_ref<const std::string&>());
+              it != aliases.end()) {
+            input = it->second;
+          }
+        }
         node["inputs"] = std::move(node_inputs);
 
         OrderedJson node_outputs = OrderedJson::array();
@@ -500,6 +368,25 @@ OrderedJson export_ir_payload(
             export_callback_field<std::vector<mx::StateT>>(data, "arguments");
         if (arguments != nullptr) {
           node_arguments = capture_json_state_values_from_mx_states(*arguments);
+        }
+        // MLX 0.33 adds shape-only operands to shapeless broadcasts. Keep
+        // graph IR v1's one-input Expand convention and omit internal no-ops.
+        if ((*op_name == "Broadcast" || *op_name == "BroadcastAxes") &&
+            node_input_infos && node_input_infos->size() > 1 &&
+            node_output_infos && node_output_infos->size() == 1) {
+          const auto& [name, shape, dtype] = node_output_infos->front();
+          const auto& first = node_input_infos->front();
+          const bool is_output = std::any_of(
+              graph_outputs.begin(), graph_outputs.end(),
+              [&](const auto& item) { return item.at("name") == name; });
+          if (!is_output && std::get<1>(first) == shape &&
+              std::get<2>(first) == dtype) {
+            aliases[name] = node.at("inputs").at(0).get<std::string>();
+            return;
+          }
+          node["op"] = "Broadcast";
+          node["inputs"].erase(node["inputs"].begin() + 1, node["inputs"].end());
+          node_arguments = OrderedJson::array({capture_json_shape_from_mx_shape(shape)});
         }
         node["arguments"] = std::move(node_arguments);
 
@@ -586,7 +473,8 @@ std::string export_onnx_compatibility_report_json(
     const mx::Kwargs& kwargs,
     bool shapeless) {
   return with_ir_api_error_tag<std::string>([&]() {
-    const auto payload = export_ir_payload(fun, args, kwargs, shapeless);
+    const auto payload = export_ir_payload(
+        fun, args, kwargs, shapeless, ConstantFormat::Metadata);
     return ir_compatibility_report_payload(payload).dump();
   });
 }
@@ -619,15 +507,11 @@ std::string export_onnx(
     const OnnxBinaryWriteOptions& options) {
   return with_ir_api_error_tag<std::string>([&]() {
     validate_onnx_binary_write_options(options);
-    const auto onnx_json = export_onnx_json(
-        fun,
-        args,
-        kwargs,
-        shapeless,
+    const auto onnx = ir_to_onnx_json_payload(
+        export_ir_payload(fun, args, kwargs, shapeless, ConstantFormat::Binary),
         normalize_positive_integer(opset, "opset"),
         non_empty_model_name(model_name));
-    const auto artifact =
-        build_onnx_binary_artifact_from_onnx_json(onnx_json, options);
+    const auto artifact = build_onnx_binary_artifact_from_stub(onnx, options);
     return write_onnx_binary_artifact_to_path(target_path, artifact, options);
   });
 }

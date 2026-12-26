@@ -467,6 +467,25 @@ static std::optional<GatherMMArguments> gathermm_arguments(
   throw std::runtime_error(out.str());
 }
 
+// Scatter and SliceUpdate serialize the same Max, Min, Sum, Prod, None enum.
+static OrderedJson scatter_reduction_attributes(int64_t mode, int64_t opset) {
+  if (mode == 4) {
+    return OrderedJson::object();
+  }
+  constexpr std::array<const char*, 4> reductions{"max", "min", "add", "mul"};
+  if (mode < 0 || mode >= static_cast<int64_t>(reductions.size())) {
+    throw std::runtime_error("[ir.lowering] unsupported scatter reduction mode " +
+                             std::to_string(mode));
+  }
+  const int64_t minimum_opset = mode < 2 ? 18 : 16;
+  if (opset < minimum_opset) {
+    throw std::runtime_error(
+        "[ir.lowering] unsupported scatter reduction for opset " +
+        std::to_string(opset) + ", requires " + std::to_string(minimum_opset));
+  }
+  return OrderedJson::object({{"reduction", reductions[mode]}});
+}
+
 static std::optional<OrderedJson> scatter_axis_attributes_from_arguments(
     const OrderedJson& arguments,
     bool strict) {
@@ -495,19 +514,22 @@ static std::optional<OrderedJson> scatter_axis_attributes_from_arguments(
     throw std::runtime_error(out.str());
   }
 
-  if (mode != 1) {
+  if (mode != 1 && mode != 0) {
     if (!strict) {
       return std::nullopt;
     }
 
     std::ostringstream out;
     out << "[ir.lowering] unsupported ScatterAxis mode " << mode
-        << "; only update mode (1) is supported";
+        << "; expected add (0) or update (1)";
     throw std::runtime_error(out.str());
   }
 
   OrderedJson attributes = OrderedJson::object();
   attributes["axis"] = axis;
+  if (mode == 0) {
+    attributes["reduction"] = "add";
+  }
   return attributes;
 }
 
@@ -936,18 +958,9 @@ static std::string at_least_float_dtype(
   return "float32";
 }
 
-static int64_t normalize_slice_index(int64_t value, int64_t dim) {
-  int64_t index = value;
-  if (index < 0) {
-    index += dim;
-  }
-  if (index < 0) {
-    index = 0;
-  }
-  if (index > dim) {
-    index = dim;
-  }
-  return index;
+static int64_t normalize_slice_index(int64_t value, int64_t dim, int64_t step) {
+  const int64_t lower = step < 0 ? -1 : 0;
+  return std::clamp(value < 0 ? value + dim : value, lower, dim + lower);
 }
 
 static std::vector<int64_t> reduce_axes_from_arguments(
@@ -1471,10 +1484,10 @@ slice_vectors_from_arguments(const OrderedJson& arguments) {
     throw std::invalid_argument(out.str());
   }
   if (std::any_of(steps.begin(), steps.end(), [](int64_t value) {
-        return value == 0;
+        return value == 0 || value == std::numeric_limits<int64_t>::min();
       })) {
     throw std::invalid_argument(
-        "[ir.lowering] Slice steps must not contain zero");
+        "[ir.lowering] Slice steps must be nonzero with representable magnitude");
   }
 
   std::vector<int64_t> axes;
@@ -1502,16 +1515,13 @@ static std::optional<Shape> infer_slice_output_shape(
     const auto axis_index =
         normalize_axis(axes[i], out_shape.size(), "Slice axis");
     const auto dim = out_shape[static_cast<size_t>(axis_index)];
-    const auto start_v = normalize_slice_index(starts[i], dim);
-    const auto end_v = normalize_slice_index(ends[i], dim);
     const auto step_v = steps[i];
-
-    if (step_v <= 0) {
-      return std::nullopt;
-    }
-
-    out_shape[static_cast<size_t>(axis_index)] =
-        end_v <= start_v ? 0 : ((end_v - start_v - 1) / step_v) + 1;
+    const auto start_v = normalize_slice_index(starts[i], dim, step_v);
+    const auto end_v = normalize_slice_index(ends[i], dim, step_v);
+    const auto distance = step_v < 0 ? start_v - end_v : end_v - start_v;
+    out_shape[axis_index] = distance <= 0
+        ? 0
+        : 1 + (distance - 1) / (step_v < 0 ? -step_v : step_v);
   }
 
   return out_shape;
@@ -3013,6 +3023,26 @@ std::vector<OrderedJson> lower_onnx_node_default(
   std::optional<Shape> inferred_output_shape;
   std::optional<std::string> inferred_output_dtype;
 
+  if (op == "NotEqual") {
+    if (inputs.size() != 2 || outputs.size() != 1) {
+      throw std::runtime_error("[ir.lowering] unsupported NotEqual arity");
+    }
+    // Reuse Equal's dtype promotion and broadcasting before negating.
+    const auto eq = unique_aux_tensor_name(used_tensor_names, node_index, "equal");
+    OrderedJson equal = node;
+    equal["op"] = "Equal";
+    equal["outputs"] = OrderedJson::array({eq});
+    auto nodes = lower_onnx_node_default(equal, node_index, lowering);
+    nodes.push_back(build_onnx_node_spec(
+        "node_" + std::to_string(node_index) + "_Not",
+        "Not",
+        {eq},
+        outputs,
+        OrderedJson::object()));
+    assign_known_shape_if_present(known_shapes, outputs, known_shape_for(known_shapes, eq));
+    assign_known_dtype_if_present(known_dtypes, outputs, "bool");
+    return nodes;
+  }
   if (op == "Arange") {
     return lower_onnx_arange_node(outputs, arguments, lowering);
   } else if (op == "RandomBits") {
@@ -4362,6 +4392,31 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
 
+    // ONNX Runtime lacks CPU Min/Max kernels for narrow integers.
+    // int64 preserves every value of these types, including uint32.
+    if ((op == "Minimum" || op == "Maximum") &&
+        (promoted_dtype == "int8" || promoted_dtype == "uint8" ||
+         promoted_dtype == "int16" || promoted_dtype == "uint16" ||
+         promoted_dtype == "uint32")) {
+      auto [widened, nodes] = cast_inputs_to_dtype(
+          node_index, op, inputs, "int64", known_shapes, known_dtypes,
+          used_tensor_names);
+      const auto tmp = unique_aux_tensor_name(
+          used_tensor_names, node_index, "wide_extremum");
+      const auto name = "node_" + std::to_string(node_index) + "_" + op_type;
+      nodes.push_back(build_onnx_node_spec(
+          name, op_type, widened, {tmp}, attributes));
+      nodes.push_back(build_onnx_node_spec(
+          name + "_cast", "Cast", {tmp}, outputs,
+          OrderedJson::object({{"to", onnx_dtype_symbol(*promoted_dtype)}})));
+      const auto shape = infer_elementwise_output_shape(
+          known_shape_for(known_shapes, inputs[0]),
+          known_shape_for(known_shapes, inputs[1]));
+      assign_known_shape_if_present(known_shapes, outputs, shape);
+      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
+      return nodes;
+    }
+
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
             op,
@@ -5238,8 +5293,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "Slice") {
-    const auto [starts, ends, axes, steps] =
-        slice_vectors_from_arguments(arguments);
+    const auto [starts, ends, axes, steps] = slice_vectors_from_arguments(arguments);
     const auto starts_name = append_aux_int64_initializer(
         initializers, used_tensor_names, node_index, "starts", starts);
     const auto ends_name = append_aux_int64_initializer(
@@ -5260,15 +5314,21 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "SliceUpdate") {
-    if (inputs.size() != 2) {
+    if (inputs.size() != 2 || outputs.size() != 1) {
       std::ostringstream out;
       out << "[ir.lowering] unsupported SliceUpdate input arity "
           << inputs.size() << "; expected 2";
       throw std::runtime_error(out.str());
     }
 
-    const auto [starts, ends, axes, steps] =
-        slice_vectors_from_arguments(arguments);
+    // MLX 0.33 prepends a reduction mode to the original slice triplet.
+    auto slice = arguments;
+    if (slice.size() == 4) {
+      const auto mode = normalized_integer_scalar(slice.at(0), "SliceUpdate mode");
+      attributes = scatter_reduction_attributes(mode, lowering.opset);
+      slice.erase(slice.begin());
+    }
+    const auto [starts, ends, axes, steps] = slice_vectors_from_arguments(slice);
     const Shape source_shape = require_known_static_shape_for_op(
         known_shapes, "SliceUpdate", "tensor", inputs[0]);
     if (starts.size() != source_shape.size()) {
@@ -5277,13 +5337,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
           << arguments.dump() << " for rank " << source_shape.size();
       throw std::runtime_error(out.str());
     }
-    if (std::any_of(steps.begin(), steps.end(), [](int64_t step) {
-          return step <= 0;
-        })) {
-      throw std::runtime_error(
-          "[ir.lowering] unsupported SliceUpdate with non-positive stride");
-    }
-
     const auto update_shape = infer_slice_output_shape(
         std::optional<Shape>(source_shape), starts, ends, axes, steps);
     if (!update_shape.has_value()) {
@@ -5300,7 +5353,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
       const auto axis_index =
           normalize_axis(axes[i], source_shape.size(), "SliceUpdate axis");
       normalized_starts[static_cast<size_t>(axis_index)] =
-          normalize_slice_index(starts[i], source_shape[static_cast<size_t>(axis_index)]);
+          normalize_slice_index(starts[i], source_shape[axis_index], steps[i]);
       normalized_steps[static_cast<size_t>(axis_index)] = steps[i];
     }
 
@@ -5395,7 +5448,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
         "ScatterND",
         {inputs[0], indices_name, updates_flat},
         outputs,
-        OrderedJson::object()));
+        attributes));
 
     for (const auto& name : outputs) {
       known_shapes[name] = source_shape;
@@ -5658,6 +5711,8 @@ std::vector<OrderedJson> lower_onnx_node_default(
     const auto arg_output =
         unique_aux_tensor_name(used_tensor_names, node_index, "argreduce");
 
+    known_dtypes[arg_output] = "int64";
+    assign_known_dtype_if_present(known_dtypes, outputs, "uint32");
     const auto arg_shape = infer_argreduce_keepdims_shape(
         known_shape_for(known_shapes, inputs[0]), arg_axis);
     if (arg_shape.has_value()) {
@@ -5742,12 +5797,25 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
 
   if (op == "ScatterAxis") {
-    infer_shape_dtype_from_input_tensor(
-        inputs[0],
-        known_shapes,
-        known_dtypes,
-        inferred_output_shape,
-        inferred_output_dtype);
+    if (inputs.size() != 3 || outputs.size() != 1) {
+      throw std::runtime_error("[ir.lowering] unsupported ScatterAxis arity");
+    }
+    if (attributes.contains("reduction") && lowering.opset < 16) {
+      throw std::runtime_error(
+          "[ir.lowering] unsupported ScatterAxis add before opset 16");
+    }
+    std::vector<OrderedJson> pre_nodes;
+    ensure_indices_input_is_int64(
+        node_index, "ScatterAxisIndices", "scatter_indices", inputs, 1,
+        pre_nodes, lowering);
+    assign_known_shape_if_present(
+        known_shapes, outputs, known_shape_for(known_shapes, inputs[0]));
+    assign_known_dtype_if_present(
+        known_dtypes, outputs, known_dtype_for(known_dtypes, inputs[0]));
+    pre_nodes.push_back(build_onnx_node_spec(
+        "node_" + std::to_string(node_index) + "_" + op_type,
+        op_type, inputs, outputs, attributes));
+    return pre_nodes;
   }
 
   if (
@@ -6283,7 +6351,7 @@ static OrderedJson ir_to_onnx_json_payload_impl(
   auto known_shapes = collect_known_tensor_shapes(payload);
   auto known_dtypes = collect_known_tensor_dtypes(payload);
   LoweringContext lowering{
-      initializers, used_tensor_names, known_shapes, known_dtypes};
+      initializers, used_tensor_names, known_shapes, known_dtypes, opset};
 
   OrderedJson nodes = OrderedJson::array();
   const auto& source_nodes = payload.at("nodes");

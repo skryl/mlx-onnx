@@ -1,21 +1,13 @@
 find_package(
-  Python 3.10
+  Python 3.11
   COMPONENTS Interpreter Development.Module
   REQUIRED)
 
-include(FetchContent)
-FetchContent_Declare(
-  nanobind
-  GIT_REPOSITORY https://github.com/wjakob/nanobind.git
-  GIT_TAG v2.10.2
-  GIT_SHALLOW TRUE
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(nanobind)
-
+# Use the same nanobind version and domain as the bundled mlx.core.
 nanobind_add_module(
   _core
   NB_STATIC
-  STABLE_ABI
+  FREE_THREADED
   LTO
   NOMINSIZE
   NB_DOMAIN
@@ -28,5 +20,11 @@ target_include_directories(
   PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 
 target_link_libraries(_core PRIVATE mlx_onnx)
+
+if(APPLE)
+  set_target_properties(_core PROPERTIES INSTALL_RPATH "@loader_path/../mlx/lib")
+else()
+  set_target_properties(_core PROPERTIES INSTALL_RPATH "$ORIGIN/../mlx/lib")
+endif()
 
 install(TARGETS _core LIBRARY DESTINATION mlx_onnx COMPONENT python)

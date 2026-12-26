@@ -1,16 +1,15 @@
 [build-system]
 requires = [
   "scikit-build-core>=0.10",
-  "nanobind>=2.0",
 ]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "mlx-onnx"
-version = "0.30.7.3"
+version = "0.33.0.0"
 description = "Standalone IR/ONNX export library for MLX"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
   { name = "Alex Skryl", email = "rut216@gmail.com" },
   { name = "MLX ONNX Contributors" },
@@ -26,10 +25,10 @@ classifiers = [
   "Programming Language :: C++",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
@@ -52,6 +51,14 @@ Issues = "https://github.com/skryl/mlx-onnx/issues"
 [tool.scikit-build]
 wheel.packages = ["python/mlx_onnx"]
 install.components = ["python"]
+sdist.exclude = [
+  ".claude/**",
+  ".github/**",
+  "mlx-examples/**",
+  "mlx/**",
+  "prd/**",
+  "skills/**",
+]
 sdist.include = [
   "CMakeLists.txt",
   "LICENSE",
@@ -65,12 +72,12 @@ sdist.include = [
   "mlx/mlx.pc.in",
   "mlx/cmake/**",
   "mlx/mlx/**",
+  "mlx/python/mlx/**",
+  "mlx/python/src/**",
 ]
 cmake.args = [
   "-DMLX_ONNX_BUILD_PYTHON_BINDINGS=ON",
   "-DMLX_ONNX_INSTALL_CPP_ARTIFACTS=OFF",
-  "-DCMAKE_C_COMPILER=/usr/bin/clang",
-  "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
 ]
 
 [tool.pytest.ini_options]

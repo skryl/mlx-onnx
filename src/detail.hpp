@@ -47,6 +47,7 @@ struct LoweringContext {
   NameSet& used_tensor_names;
   ShapeMap& known_shapes;
   DtypeMap& known_dtypes;
+  int64_t opset = 18;
 };
 
 NameSet collect_payload_tensor_names(const OrderedJson& payload);

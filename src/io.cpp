@@ -20,6 +20,7 @@ void write_binary_file(
     const std::filesystem::path& path,
     const std::string& bytes) {
   mlx::core::io::FileWriter output(path.string());
+  output.open();
   if (!output.good()) {
     std::ostringstream out;
     out << "failed to open file for write: " << path.string();

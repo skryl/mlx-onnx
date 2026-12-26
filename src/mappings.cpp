@@ -44,7 +44,7 @@ std::optional<int> lookup_string_int_pair(
   return std::nullopt;
 }
 
-constexpr std::array<std::pair<const char*, const char*>, 57> kOnnxOpPairs = {{
+constexpr std::array<std::pair<const char*, const char*>, 58> kOnnxOpPairs = {{
     {"Add", "Add"},
     {"AddMM", "Gemm"},
     {"Subtract", "Sub"},
@@ -72,6 +72,7 @@ constexpr std::array<std::pair<const char*, const char*>, 57> kOnnxOpPairs = {{
     {"Less", "Less"},
     {"LessEqual", "LessOrEqual"},
     {"Equal", "Equal"},
+    {"NotEqual", "Not"},
     {"LogicalAnd", "And"},
     {"Select", "Where"},
     {"Full", "Identity"},
