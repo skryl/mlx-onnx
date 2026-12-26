@@ -183,7 +183,10 @@ python -m invoke test
 
 This runs the CPU suite, including parity checks against ONNX Runtime and
 the pinned `mlx-examples` models. On an MLX GPU host it also exercises the
-examples and fast kernels on GPU. For a focused run, use
+examples, fast kernels and quantized operations on GPU. To require GPU
+execution, run `python -m invoke test --device gpu`. The command checks
+the MLX device and executes a small reduction before starting pytest.
+For a focused run, use
 `python -m pytest -q python/tests/unit/test_quantization.py`.
 
 To reproduce the package build, run `python -m pip install build` followed

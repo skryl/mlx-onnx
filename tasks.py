@@ -22,21 +22,34 @@ def _bump_four_part_version(version: str) -> str:
 
 
 @task
-def test(c):
-    """Run all CPU tests and repeat the examples and fast kernels on available GPUs."""
+def test(c, device="auto"):
+    """Run the full CPU and GPU suites, or require one device with --device."""
     import mlx.core as mx
+
+    if device not in ("auto", "cpu", "gpu"):
+        raise ValueError("--device must be auto, cpu or gpu")
+    if device == "gpu" and not mx.is_available(mx.gpu):
+        raise RuntimeError("MLX GPU requested but unavailable")
 
     def run(device, *paths):
         command = (
             "import sys, pytest, mlx.core as mx; "
             f"mx.set_default_device(mx.{device}); "
+            "print(mx.device_info(), flush=True); "
+            f"assert mx.arange(4, dtype=mx.float32, stream=mx.{device}).sum().item() == 6; "
             "sys.exit(pytest.main(sys.argv[1:]))"
         )
         c.run(shlex.join([sys.executable, "-c", command, "-q", "-rs", *paths]))
 
-    run("cpu", "python/tests")
-    if mx.is_available(mx.gpu):
-        run("gpu", "python/tests/test_examples.py", "python/tests/unit/test_fast.py")
+    if device in ("auto", "cpu"):
+        run("cpu", "python/tests")
+    if device == "gpu" or (device == "auto" and mx.is_available(mx.gpu)):
+        run(
+            "gpu",
+            "python/tests/test_examples.py",
+            "python/tests/unit/test_fast.py",
+            "python/tests/unit/test_quantization.py",
+        )
 
 
 @task

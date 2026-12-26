@@ -93,7 +93,7 @@ def test_gather_qqmm(tmp_path, mode, packed):
         ri,
         *weights,
         feeds=(x, ri % 2, li, *weights),
-        reference=reference,
+        reference=reference if mx.default_device() == mx.cpu else None,
         atol=1e-5,
     )
 

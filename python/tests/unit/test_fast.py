@@ -36,11 +36,19 @@ def test_gated_delta_gradients(tmp_path):
     )
 
 
+def test_gated_delta_metal_head_shape(tmp_path):
+    # Smaller head shapes always take the unfused path, even on Metal.
+    q = features(1, 2, 16, 128) * 0.05
+    g = mx.full((1, 2, 16), 0.5)
+    assert_export(tmp_path, mx.fast.gated_delta_update, q, -q, q * 2, g, g, atol=2e-5)
+
+
+@pytest.mark.parametrize("dim", [8, 64])
 @pytest.mark.parametrize(
     "config", [{}, {"mask": "causal"}, {"mask": "causal", "window_size": 2}]
 )
-def test_attention(tmp_path, config):
-    x = features(1, 2, 3, 8)
+def test_attention(tmp_path, config, dim):
+    x = features(1, 2, 3, dim)
 
     def f(q, k, v):
         return mx.fast.scaled_dot_product_attention(q, k, v, scale=0.35, **config)
