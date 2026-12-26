@@ -281,14 +281,6 @@ struct ArangeArguments {
   std::string dtype;
 };
 
-struct RandomBitsArguments {
-  Shape shape;
-  int64_t width;
-  std::string dtype;
-  double low;
-  double high;
-};
-
 struct LayerNormArguments {
   double epsilon;
 };
@@ -2026,46 +2018,6 @@ static bool integer_like_numeric(const OrderedJson& value) {
   return std::isfinite(raw) && std::trunc(raw) == raw;
 }
 
-static RandomBitsArguments random_bits_arguments(const OrderedJson& arguments) {
-  if (!(arguments.is_array() && arguments.size() >= 2)) {
-    throw std::invalid_argument(
-        "[ir.lowering] RandomBits arguments must include [shape, width]");
-  }
-
-  RandomBitsArguments out;
-  out.shape = normalize_integer_vector(arguments.at(0), "RandomBits shape");
-  if (std::any_of(out.shape.begin(), out.shape.end(), [](int64_t value) {
-        return value < 0;
-      })) {
-    throw std::invalid_argument(
-        "[ir.lowering] RandomBits shape values must be non-negative");
-  }
-
-  out.width = normalized_integer_scalar(arguments.at(1), "RandomBits width");
-  out.low = 0.0;
-
-  switch (out.width) {
-    case 1:
-      out.dtype = "uint8";
-      break;
-    case 2:
-      out.dtype = "uint16";
-      break;
-    case 4:
-      out.dtype = "uint32";
-      break;
-    default: {
-      std::ostringstream msg;
-      msg << "[ir.lowering] unsupported RandomBits width " << out.width
-          << "; expected one of {1, 2, 4}";
-      throw std::runtime_error(msg.str());
-    }
-  }
-
-  out.high = std::ldexp(1.0, static_cast<int>(out.width * 8));
-  return out;
-}
-
 static ArangeArguments arange_arguments(const OrderedJson& arguments) {
   if (!(arguments.is_array() && arguments.size() >= 3)) {
     throw std::invalid_argument(
@@ -2965,6 +2917,10 @@ std::vector<OrderedJson> lower_onnx_node_default(
 
   auto parsed_node = parse_lowering_node(node, known_shapes);
   Subgraph graph(parsed_node, node_index, lowering);
+  if (parsed_node.op == "RandomBits") {
+    lower_random_bits(graph);
+    return std::move(graph.nodes);
+  }
   if (lower_math(graph) || lower_indexing(graph)) {
     return std::move(graph.nodes);
   }
@@ -3000,19 +2956,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
   }
   if (op == "Arange") {
     return lower_onnx_arange_node(outputs, arguments, lowering);
-  } else if (op == "RandomBits") {
-    // IR RandomBits is stateful via explicit RNG key input.
-    // ONNX RandomUniform is stateless, so we drop the key input and keep
-    // shape/dtype/range semantics.
-    const auto parsed = random_bits_arguments(arguments);
-    inputs.clear();
-    attributes["shape"] = json_from_shape(parsed.shape);
-    attributes["dtype"] =
-        onnx_elem_type_from_symbol_lookup(onnx_dtype_symbol(parsed.dtype));
-    attributes["low"] = parsed.low;
-    attributes["high"] = parsed.high;
-    inferred_output_shape = parsed.shape;
-    inferred_output_dtype = parsed.dtype;
   } else if (op == "Expm1") {
     if (inputs.size() != 1 || outputs.size() != 1) {
       std::ostringstream out;

@@ -76,7 +76,7 @@ constexpr auto kOnnxOpPairs = std::to_array<std::pair<const char*, const char*>>
     {"LogicalAnd", "And"},
     {"Select", "Where"},
     {"Full", "Identity"},
-    {"RandomBits", "RandomUniform"},
+    {"RandomBits", "Gather"},
     {"Matmul", "MatMul"},
     {"Reshape", "Reshape"},
     {"Flatten", "Reshape"},

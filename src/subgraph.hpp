@@ -79,6 +79,7 @@ class Subgraph {
       size_t position = 0);
 };
 
+void lower_random_bits(Subgraph& graph);
 bool lower_math(Subgraph& graph);
 bool lower_indexing(Subgraph& graph);
 
