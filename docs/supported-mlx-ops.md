@@ -23,7 +23,7 @@ otherwise valid ONNX operator and dtype.
 | `Equal`, `NotEqual`, `Less`, `LessEqual`, `Greater`, `GreaterEqual` | Comparisons, including the MLX equal-NaN flag |
 | `LogicalAnd`, `LogicalOr`, `LogicalNot`, `Select` | `And`, `Or`, `Not` and `Where` |
 | `BitwiseBinary` | AND, OR, XOR and shifts with sign extension on signed right shifts |
-| `AsType`, `View` | Numeric casts or bit-preserving views. Integer views can change width with aligned last dimensions. Floating-point views require `BitCast` in opset 26. |
+| `AsType`, `View` | Explicit bfloat16 casts preserve rounding through a bfloat16 intermediate from opset 13. Graph inputs, outputs and arithmetic stay in float32 for this dtype. Integer views can change width with aligned last dimensions. Floating-point views require `BitCast` in opset 26. |
 | `Copy`, `StopGradient`, `Depends`, `Full` | Forward tensor values, preserving data dependencies needed by the outputs |
 | `Arange`, `RandomBits` | Typed sequences and deterministic keyed Threefry bits. Random bits use standard integer operations in opset 18 or newer. |
 | `Reduce`, `ArgReduce` | All, any, sum, product, min, max, argmin and argmax, including MLX result dtype promotion |

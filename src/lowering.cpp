@@ -4186,8 +4186,26 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inputs.push_back(axes_name);
     attributes["keepdims"] = 1;
   } else if (op == "AsType") {
-    const auto target_dtype = onnx_effective_dtype(
-        as_type_target_dtype(arguments, outputs, known_dtypes));
+    const auto requested =
+        as_type_target_dtype(arguments, outputs, known_dtypes);
+    const auto target_dtype = onnx_effective_dtype(requested);
+    if (requested == "bfloat16") {
+      // Keep graph I/O and arithmetic in float32 for backend compatibility,
+      // but preserve the rounding of an explicit MLX bfloat16 conversion.
+      if (lowering.opset < 13) {
+        graph.unsupported("bfloat16 casts require opset 13 or newer");
+      }
+      const auto rounded = graph.cast(inputs.at(0), requested);
+      graph.emit(
+          "Cast",
+          {rounded},
+          outputs,
+          {{"to", onnx_dtype_symbol(target_dtype)}});
+      assign_known_shape_if_present(
+          known_shapes, outputs, known_shape_for(known_shapes, inputs[0]));
+      assign_known_dtype_if_present(known_dtypes, outputs, target_dtype);
+      return std::move(graph.nodes);
+    }
     attributes["to"] = onnx_dtype_symbol(target_dtype);
     inferred_output_shape = known_shape_for(known_shapes, inputs[0]);
     inferred_output_dtype = target_dtype;
