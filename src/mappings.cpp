@@ -44,7 +44,7 @@ std::optional<int> lookup_string_int_pair(
   return std::nullopt;
 }
 
-constexpr std::array<std::pair<const char*, const char*>, 58> kOnnxOpPairs = {{
+constexpr auto kOnnxOpPairs = std::to_array<std::pair<const char*, const char*>>({
     {"Add", "Add"},
     {"AddMM", "Gemm"},
     {"Subtract", "Sub"},
@@ -103,7 +103,34 @@ constexpr std::array<std::pair<const char*, const char*>, 58> kOnnxOpPairs = {{
     {"Maximum", "Max"},
     {"Minimum", "Min"},
     {"Power", "Pow"},
-}};
+    {"Ceil", "Ceil"},
+    {"Round", "Round"},
+    {"Sign", "Sign"},
+    {"SignBit", "Less"},
+    {"LogicalOr", "Or"},
+    {"LogicalNot", "Not"},
+    {"ArcCos", "Acos"},
+    {"ArcCosh", "Acosh"},
+    {"ArcSin", "Asin"},
+    {"ArcSinh", "Asinh"},
+    {"ArcTan", "Atan"},
+    {"ArcTan2", "Atan"},
+    {"ArcTanh", "Atanh"},
+    {"Tan", "Tan"},
+    {"Sinh", "Sinh"},
+    {"Cosh", "Cosh"},
+    {"Copy", "Identity"},
+    {"StopGradient", "Identity"},
+    {"Log1p", "Log"},
+    {"DivMod", "Div"},
+    {"Remainder", "Mod"},
+    {"FloorDivide", "Div"},
+    {"SearchSorted", "Gather"},
+    {"Sort", "TopK"},
+    {"ArgSort", "TopK"},
+    {"Partition", "TopK"},
+    {"ArgPartition", "TopK"},
+});
 
 constexpr std::array<std::pair<int64_t, const char*>, 6> kReduceCodeToOnnxOp = {
     {

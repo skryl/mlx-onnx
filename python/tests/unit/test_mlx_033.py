@@ -14,9 +14,7 @@ def test_bundled_mlx_version():
 
 def test_flip_unstack_and_inferred_reshape(tmp_path):
     x = mx.arange(24).reshape(2, 3, 4)
-    graph = assert_export(
-        tmp_path, lambda a: mx.unstack(mx.flip(a).reshape(2, -1)), x
-    )
+    graph = assert_export(tmp_path, lambda a: mx.unstack(mx.flip(a).reshape(2, -1)), x)
     reshape = next(n for n in graph["nodes"] if n["op"] == "Reshape")
     assert reshape["arguments"] == [[2, -1]]
 

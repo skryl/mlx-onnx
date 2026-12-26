@@ -38,7 +38,9 @@ OrderedJson ir_compatibility_report_payload_impl(
           trial_initializers,
           trial_used_tensor_names,
           trial_known_shapes,
-          trial_known_dtypes};
+          trial_known_dtypes,
+          18,
+          &source_nodes};
 
       auto lowered = lower_onnx_node_default(node, index, trial_lowering);
       if (!lowered.empty() && lowered.front().contains("op_type") &&

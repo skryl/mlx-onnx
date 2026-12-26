@@ -83,6 +83,9 @@ add_library(
   src/compat.cpp
   src/io.cpp
   src/lowering.cpp
+  src/subgraph.cpp
+  src/indexing.cpp
+  src/math.cpp
   src/mappings.cpp
   src/onnx.cpp
   src/shared.cpp)

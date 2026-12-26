@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -496,6 +497,12 @@ std::string tensor_raw_integer_initializer(
   std::string raw;
   raw.reserve(expected * sizeof(IntegerType));
   for (const auto* item : leaves) {
+    if constexpr (std::is_same_v<IntegerType, uint64_t>) {
+      if (item->is_number_unsigned()) {
+        append_le_bytes(raw, item->get<uint64_t>());
+        continue;
+      }
+    }
     append_le_bytes<IntegerType>(
         raw, static_cast<IntegerType>(normalized_integer_scalar(*item, label)));
   }

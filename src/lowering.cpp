@@ -1,5 +1,6 @@
 #include "detail.hpp"
 #include "mappings.hpp"
+#include "subgraph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,7 +146,7 @@ static std::string onnx_op_name(const std::string& op) {
   throw std::runtime_error(out.str());
 }
 
-static int64_t
+int64_t
 normalize_axis(int64_t axis, size_t rank, const std::string& label) {
   int64_t index = axis;
   if (index < 0) {
@@ -160,7 +161,7 @@ normalize_axis(int64_t axis, size_t rank, const std::string& label) {
   return index;
 }
 
-static std::string unique_aux_tensor_name(
+std::string unique_aux_tensor_name(
     NameSet& used_tensor_names,
     size_t node_index,
     const std::string& label) {
@@ -178,7 +179,7 @@ static std::string unique_aux_tensor_name(
   return candidate;
 }
 
-static OrderedJson build_onnx_node_spec(
+OrderedJson build_onnx_node_spec(
     const std::string& name,
     const std::string& op_type,
     const std::vector<std::string>& inputs,
@@ -305,11 +306,6 @@ struct GatherStateArguments {
   Shape slice_sizes;
 };
 
-struct ArgPartitionArguments {
-  int64_t kth;
-  int64_t axis;
-};
-
 struct GatherMMArguments {
   bool left_sorted;
   bool right_sorted;
@@ -414,40 +410,6 @@ static std::optional<GatherStateArguments> gather_state_from_arguments(
   throw std::runtime_error(out.str());
 }
 
-static std::optional<ArgPartitionArguments> argpartition_arguments(
-    const OrderedJson& arguments,
-    bool strict) {
-  if (arguments.is_array() && arguments.size() >= 2) {
-    try {
-      const auto kth =
-          normalized_integer_scalar(arguments.at(0), "ArgPartition kth");
-      const auto axis =
-          normalized_integer_scalar(arguments.at(1), "ArgPartition axis");
-      if (kth < 0) {
-        if (!strict) {
-          return std::nullopt;
-        }
-        std::ostringstream out;
-        out << "[ir.lowering] unsupported ArgPartition kth " << kth
-            << "; expected non-negative Integer";
-        throw std::runtime_error(out.str());
-      }
-      return ArgPartitionArguments{kth, axis};
-    } catch (const std::exception&) {
-      // Handled below.
-    }
-  }
-
-  if (!strict) {
-    return std::nullopt;
-  }
-
-  std::ostringstream out;
-  out << "[ir.lowering] unsupported ArgPartition arguments "
-      << arguments.dump() << "; expected [kth, axis]";
-  throw std::runtime_error(out.str());
-}
-
 static std::optional<GatherMMArguments> gathermm_arguments(
     const OrderedJson& arguments,
     bool strict) {
@@ -468,7 +430,7 @@ static std::optional<GatherMMArguments> gathermm_arguments(
 }
 
 // Scatter and SliceUpdate serialize the same Max, Min, Sum, Prod, None enum.
-static OrderedJson scatter_reduction_attributes(int64_t mode, int64_t opset) {
+OrderedJson scatter_reduction_attributes(int64_t mode, int64_t opset) {
   if (mode == 4) {
     return OrderedJson::object();
   }
@@ -799,7 +761,7 @@ static std::optional<std::string> argreduce_onnx_op_type(
   throw std::runtime_error(out.str());
 }
 
-static std::optional<Shape> infer_elementwise_output_shape(
+std::optional<Shape> infer_elementwise_output_shape(
     const std::optional<Shape>& lhs_shape,
     const std::optional<Shape>& rhs_shape) {
   // Numpy-style broadcast shape inference for binary elementwise ops.
@@ -886,7 +848,7 @@ static std::optional<Shape> infer_matmul_output_shape(
   return out;
 }
 
-static std::optional<std::string> promote_binary_dtype(
+std::optional<std::string> promote_binary_dtype(
     const std::optional<std::string>& lhs_dtype,
     const std::optional<std::string>& rhs_dtype) {
   // Local promotion rank table approximates IR expectations for mixed
@@ -913,12 +875,12 @@ static std::optional<std::string> promote_binary_dtype(
   return lhs_rank.value() >= rhs_rank.value() ? lhs : rhs;
 }
 
-static bool is_floating_dtype(const std::string& dtype) {
+bool is_floating_dtype(const std::string& dtype) {
   return dtype == "float16" || dtype == "float32" || dtype == "float64" ||
       dtype == "bfloat16";
 }
 
-static bool is_integer_dtype(const std::string& dtype) {
+bool is_integer_dtype(const std::string& dtype) {
   return dtype == "uint8" || dtype == "uint16" || dtype == "uint32" ||
       dtype == "uint64" || dtype == "int8" || dtype == "int16" ||
       dtype == "int32" || dtype == "int64";
@@ -2531,12 +2493,6 @@ std::optional<std::string> onnx_op_type_for_node(
   if (op == "ArgReduce") {
     return argreduce_onnx_op_type(arguments, strict);
   }
-  if (op == "ArgPartition") {
-    if (!argpartition_arguments(arguments, strict).has_value()) {
-      return std::nullopt;
-    }
-    return std::string("TopK");
-  }
   if (op == "GatherMM") {
     if (!gathermm_arguments(arguments, strict).has_value()) {
       return std::nullopt;
@@ -2579,15 +2535,6 @@ std::optional<std::string> onnx_op_type_for_node(
   out << "[ir.lowering] unsupported op " << op;
   throw std::runtime_error(out.str());
 }
-
-struct ParsedLoweringNode {
-  std::string op;
-  std::string op_type;
-  std::vector<std::string> inputs;
-  std::vector<std::string> outputs;
-  OrderedJson attributes;
-  OrderedJson arguments;
-};
 
 static ParsedLoweringNode parse_lowering_node(
     const OrderedJson& node,
@@ -2747,7 +2694,11 @@ static void ensure_indices_input_is_int64(
 static bool is_passthrough_unary_op(const std::string& op) {
   return op == "Exp" || op == "Log" || op == "Abs" || op == "Negative" ||
       op == "Relu" || op == "Sigmoid" || op == "Tanh" || op == "Softmax" ||
-      op == "Sin" || op == "Cos" || op == "Erf" || op == "Floor";
+      op == "Sin" || op == "Cos" || op == "Erf" || op == "Floor" ||
+      op == "Ceil" || op == "Round" || op == "Sign" || op == "LogicalNot" ||
+      op == "ArcCos" || op == "ArcCosh" || op == "ArcSin" || op == "ArcSinh" ||
+      op == "ArcTan" || op == "ArcTanh" || op == "Tan" || op == "Sinh" ||
+      op == "Cosh" || op == "Copy" || op == "StopGradient";
 }
 
 static std::vector<OrderedJson> lower_onnx_arange_node(
@@ -3013,6 +2964,10 @@ std::vector<OrderedJson> lower_onnx_node_default(
   auto& known_dtypes = lowering.known_dtypes;
 
   auto parsed_node = parse_lowering_node(node, known_shapes);
+  Subgraph graph(parsed_node, node_index, lowering);
+  if (lower_math(graph) || lower_indexing(graph)) {
+    return std::move(graph.nodes);
+  }
   const auto op = std::move(parsed_node.op);
   const auto op_type = std::move(parsed_node.op_type);
   auto inputs = std::move(parsed_node.inputs);
@@ -5627,78 +5582,6 @@ std::vector<OrderedJson> lower_onnx_node_default(
     }
   }
 
-  if (op == "ArgPartition") {
-    if (inputs.size() != 1 || outputs.size() != 1) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported ArgPartition arity: inputs="
-          << inputs.size() << ", outputs=" << outputs.size();
-      throw std::runtime_error(out.str());
-    }
-
-    const auto parsed = argpartition_arguments(arguments, true).value();
-    int64_t axis_value = parsed.axis;
-    const int64_t k_value = parsed.kth + 1;
-    if (k_value <= 0) {
-      std::ostringstream out;
-      out << "[ir.lowering] unsupported ArgPartition kth " << parsed.kth
-          << "; computed TopK k must be positive";
-      throw std::runtime_error(out.str());
-    }
-
-    std::optional<Shape> topk_output_shape;
-    if (const auto input_shape = known_shape_for(known_shapes, inputs[0]);
-        input_shape.has_value()) {
-      const auto rank = input_shape->size();
-      const auto axis_index = normalize_axis(parsed.axis, rank, "ArgPartition axis");
-      const auto axis_dim = input_shape->at(static_cast<size_t>(axis_index));
-      if (parsed.kth >= axis_dim) {
-        std::ostringstream out;
-        out << "[ir.lowering] unsupported ArgPartition kth " << parsed.kth
-            << " for axis dim " << axis_dim;
-        throw std::runtime_error(out.str());
-      }
-      axis_value = axis_index;
-      Shape shape = input_shape.value();
-      shape[static_cast<size_t>(axis_index)] = k_value;
-      topk_output_shape = shape;
-    }
-
-    const auto k_name = append_aux_int64_initializer(
-        initializers, used_tensor_names, node_index, "argpartition_k", {k_value});
-    const auto topk_values = unique_aux_tensor_name(
-        used_tensor_names, node_index, "argpartition_values");
-    const auto topk_indices = unique_aux_tensor_name(
-        used_tensor_names, node_index, "argpartition_indices");
-
-    std::vector<OrderedJson> lowered;
-    lowered.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_ArgPartitionTopK",
-        "TopK",
-        {inputs[0], k_name},
-        {topk_values, topk_indices},
-        OrderedJson::object(
-            {{"axis", axis_value}, {"largest", 0}, {"sorted", 0}})));
-    lowered.push_back(build_onnx_node_spec(
-        "node_" + std::to_string(node_index) + "_ArgPartitionCast",
-        "Cast",
-        {topk_indices},
-        outputs,
-        OrderedJson::object({{"to", "UINT32"}})));
-
-    const auto input_dtype = known_dtype_for(known_dtypes, inputs[0]);
-    if (topk_output_shape.has_value()) {
-      known_shapes[topk_values] = topk_output_shape.value();
-      known_shapes[topk_indices] = topk_output_shape.value();
-      known_shapes[outputs[0]] = topk_output_shape.value();
-    }
-    if (input_dtype.has_value()) {
-      known_dtypes[topk_values] = input_dtype.value();
-    }
-    known_dtypes[topk_indices] = "int64";
-    known_dtypes[outputs[0]] = "uint32";
-    return lowered;
-  }
-
   if (op == "ArgReduce") {
     // IR ArgReduce expects uint32 output; ONNX ArgMin/ArgMax return int64.
     const auto [arg_mode, arg_axis] = argreduce_mode_axis(arguments);
@@ -5847,7 +5730,7 @@ std::vector<OrderedJson> lower_onnx_node_default(
     inferred_output_dtype = "bool";
   }
 
-  if (op == "LogicalAnd") {
+  if (op == "LogicalAnd" || op == "LogicalOr") {
     if (const auto lowered = maybe_lower_with_promoted_cast(
             node_index,
             op,
@@ -6351,7 +6234,7 @@ static OrderedJson ir_to_onnx_json_payload_impl(
   auto known_shapes = collect_known_tensor_shapes(payload);
   auto known_dtypes = collect_known_tensor_dtypes(payload);
   LoweringContext lowering{
-      initializers, used_tensor_names, known_shapes, known_dtypes, opset};
+      initializers, used_tensor_names, known_shapes, known_dtypes, opset, &payload.at("nodes")};
 
   OrderedJson nodes = OrderedJson::array();
   const auto& source_nodes = payload.at("nodes");
