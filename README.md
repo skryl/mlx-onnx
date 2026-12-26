@@ -5,7 +5,7 @@
 
 Export MLX functions to ONNX from Python or C++. Both bindings can also
 save a graph as JSON for inspection, check which operations the target
-opset supports, and convert the saved graph later. This branch targets
+opset supports, and convert the saved graph later. This release targets
 [MLX 0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
 
 ## Docs Index
@@ -24,7 +24,7 @@ silicon, use macOS 14 or newer with Xcode and the Metal toolchain.
 CMake downloads build dependencies during the first build.
 
 ```bash
-git clone --branch update/mlx-0.33.0 --recurse-submodules https://github.com/skryl/mlx-onnx.git
+git clone --recurse-submodules https://github.com/skryl/mlx-onnx.git
 cd mlx-onnx
 python3 -m venv .venv
 source .venv/bin/activate
@@ -123,7 +123,7 @@ int main() {
 
 ### Consuming from CMake
 
-The [Ruby extension](https://github.com/skryl/mlx-ruby/blob/update/mlx-0.33.0/ext/mlx/extconf.rb)
+The [Ruby extension](https://github.com/skryl/mlx-ruby/blob/main/ext/mlx/extconf.rb)
 and C++ applications can link to an existing MLX 0.33.0 installation.
 To build both libraries from this checkout, use a common install prefix.
 

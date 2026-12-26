@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -17,13 +18,17 @@ def test_bundled_sdk():
 
 def test_exporter_can_be_imported_first():
     code = """
+import sys
 import mlx_onnx
 import mlx.core as mx
 from mlx import nn, optimizers
 
+assert mlx_onnx.__version__ == sys.argv[1]
 assert mx.__version__ == '0.33.0'
 x = mx.array([1.0])
 payload = mlx_onnx.export_ir(lambda a: a + 1, x)
 assert payload['nodes'][-1]['op'] == 'Add'
 """
-    subprocess.run([sys.executable, "-c", code], check=True)
+    project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    version = tomllib.loads(project.read_text())["project"]["version"]
+    subprocess.run([sys.executable, "-c", code, version], check=True)

@@ -20,6 +20,7 @@ target_include_directories(
   PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 
 target_link_libraries(_core PRIVATE mlx_onnx)
+target_compile_definitions(_core PRIVATE MLX_ONNX_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
   set_target_properties(_core PROPERTIES INSTALL_RPATH "@loader_path/../mlx/lib")
