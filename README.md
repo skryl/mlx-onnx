@@ -1,20 +1,32 @@
 # mlx-onnx
 
 [![Tests](https://github.com/skryl/mlx-onnx/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/skryl/mlx-onnx/actions/workflows/tests.yml?query=branch%3Amain)
-![Version](https://img.shields.io/badge/version-0.33.0.0-blue)
 
 Export MLX functions to ONNX from Python or C++. Both bindings can also
 save a graph as JSON for inspection, check which operations the target
-opset supports, and convert the saved graph later. This release targets
-[MLX 0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
+opset supports, and convert the saved graph later.
 
 ## Docs Index
 
+- [Release notes](https://github.com/skryl/mlx-onnx/releases)
 - [Python Interface](docs/python-interface.md)
 - [C++ Interface](docs/cpp-interface.md)
 - [Native Architecture](docs/native-architecture.md)
 - [Supported MLX Ops](docs/supported-mlx-ops.md)
 - [ONNX WebGPU Demo](https://skryl.github.io/mlx-ruby/demo)
+
+## Install from PyPI
+
+Use a fresh Python environment. The package includes the MLX runtime.
+If pip builds from source, install the [native dependencies](#install-from-source)
+first.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install mlx-onnx
+python -m mlx --version
+```
 
 ## Install from source
 
@@ -38,19 +50,6 @@ first. The Python wheel includes `mlx.core`, `mlx.nn`, `mlx.optimizers`,
 the shared MLX library, headers and CMake files. Use a separate environment
 for other distributions of `mlx` so the two extensions share one runtime.
 `python -m mlx --cmake-dir` prints the SDK prefix.
-
-The bundled runtime also corrects how MLX 0.33.0 writes noncontiguous
-constants to `.mlxfn` files. Transposed and sliced weights are stored in
-row-major order, which is what the MLX reader expects. The file format is
-unchanged. To correct a previously affected export, write a new file from
-the original model weights.
-
-For integer floor division, remainder and `divmod`, the bundled CPU and
-Metal kernels and the exported ONNX graphs agree at the integer limits.
-Division by zero gives a zero quotient and returns the dividend as the
-remainder. Dividing the minimum signed value by `-1` wraps to that same
-value with zero remainder. These guards prevent a CPU arithmetic trap and
-avoid device-dependent results on Metal.
 
 ## Python quickstart
 
@@ -137,7 +136,8 @@ int main() {
 ### Consuming from CMake
 
 The [Ruby extension](https://github.com/skryl/mlx-ruby/blob/main/ext/mlx/extconf.rb)
-and C++ applications can link to an existing MLX 0.33.0 installation.
+and C++ applications can use an existing MLX installation. Match the
+version pinned by the `mlx` submodule.
 To build both libraries from this checkout, use a common install prefix.
 
 ```bash
@@ -171,7 +171,7 @@ In a downstream `CMakeLists.txt`, link against both installed libraries.
 ```cmake
 cmake_minimum_required(VERSION 3.25)
 project(export_example LANGUAGES CXX)
-find_package(MLX 0.33.0 EXACT CONFIG REQUIRED)
+find_package(MLX CONFIG REQUIRED)
 find_library(MLX_ONNX_LIBRARY NAMES mlx_onnx REQUIRED)
 find_path(MLX_ONNX_INCLUDE_DIR mlx/ir.hpp REQUIRED)
 
