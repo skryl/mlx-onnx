@@ -1,4 +1,4 @@
-name: Install published v0.33.0.0 files on Apple silicon
+name: Install published PyPI wheel v0.33.0.0 on Apple silicon
 on:
   push:
     branches: ['release/v0.33.0.0']
@@ -20,18 +20,16 @@ jobs:
           test "$(uname -m)" = arm64
           curl --fail --silent --show-error --location --retry 3 -o mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl https://github.com/skryl/mlx-onnx/releases/download/v0.33.0.0/mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl
           echo '71f21765e58b4bd13c943f9cf3b9785d87598dceaa3258fc7b40d4081310f923  mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl' | shasum -a 256 --check -
-      - name: Install the arm64 wheel and run MLX on Metal
+      - name: Download and install from PyPI, then run MLX on Metal
         run: |
           python -m venv .venv
           source .venv/bin/activate
           wheels=(./*.whl)
           wheel="${wheels[0]}"
-          if curl -fsS -o /dev/null https://pypi.org/pypi/mlx-onnx/0.33.0.0/json; then
-            python -m pip download --no-cache-dir --no-deps --only-binary=:all:               --index-url https://pypi.org/simple --dest registry mlx-onnx==0.33.0.0
-            cmp "$wheel" "registry/$(basename "$wheel")"
-            wheel="registry/$(basename "$wheel")"
-            echo "Verified the PyPI wheel against the GitHub copy"
-          fi
+          python -m pip download --no-cache-dir --no-deps --only-binary=:all: --index-url https://pypi.org/simple --dest registry mlx-onnx==0.33.0.0
+          cmp "$wheel" "registry/$(basename "$wheel")"
+          wheel="registry/$(basename "$wheel")"
+          echo "Verified the PyPI wheel against the GitHub copy"
           python -m pip install --no-cache-dir "$wheel" numpy onnx onnxruntime
           python -m pip check
           test -e "$(python -I -m mlx --cmake-dir)/share/cmake/MLX/MLXConfig.cmake"
