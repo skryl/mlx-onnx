@@ -7,7 +7,6 @@ from invoke import task
 
 REPO_ROOT = Path(__file__).resolve().parent
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
-README_PATH = REPO_ROOT / "README.md"
 CMAKE_PATH = REPO_ROOT / "CMakeLists.txt"
 
 
@@ -49,7 +48,7 @@ def test(c, device="auto"):
 
 @task
 def bump_version(c):
-    """Bump the build number in Python, CMake and the README badge."""
+    """Bump the build number in the Python and CMake project files."""
     pyproject = PYPROJECT_PATH.read_text(encoding="utf-8")
     match = re.search(
         r'^version\s*=\s*"(\d+\.\d+\.\d+\.\d+)"\s*$', pyproject, re.MULTILINE
@@ -62,7 +61,6 @@ def bump_version(c):
     files = {
         PYPROJECT_PATH: f'"{old_version}"',
         CMAKE_PATH: f"project(mlx_onnx VERSION {old_version} ",
-        README_PATH: f"img.shields.io/badge/version-{old_version}-blue",
     }
     updates = {}
     for path, marker in files.items():
