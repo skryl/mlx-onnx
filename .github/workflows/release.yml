@@ -1,0 +1,45 @@
+name: Verify PyPI publishing access for v0.33.0.0
+on:
+  push:
+    branches: ['release/v0.33.0.0']
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  verify:
+    if: github.repository == 'skryl/mlx-onnx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check for a configured publishing method without uploading
+        env:
+          HAS_API_CREDENTIAL: ${{ secrets.PYPI_API_TOKEN != '' || secrets.PYPI_TOKEN != '' || secrets.TWINE_PASSWORD != '' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+          if os.environ["HAS_API_CREDENTIAL"] == "true":
+              print("PyPI API credential configured. Upload will verify its scope.")
+              sys.exit(0)
+          oidc = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=pypi",
+              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+          )
+          with urllib.request.urlopen(oidc, timeout=20) as response:
+              identity = json.load(response)["value"]
+          exchange = urllib.request.Request(
+              "https://pypi.org/_/oidc/mint-token",
+              data=json.dumps({"token": identity}).encode(),
+              headers={"Content-Type": "application/json"},
+          )
+          try:
+              with urllib.request.urlopen(exchange, timeout=20) as response:
+                  if not json.load(response).get("token"):
+                      sys.exit("Missing credential in trusted publisher response")
+          except urllib.error.HTTPError as e:
+              print("::error::PyPI rejected trusted publishing with HTTP", e.code)
+              if b"invalid-publisher" in e.read():
+                  print("::error::No matching trusted publisher on PyPI")
+              sys.exit(1)
+          print("PyPI trusted publishing is available. No artifacts were uploaded.")
+          PY
