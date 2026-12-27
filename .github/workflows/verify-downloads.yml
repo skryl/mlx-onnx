@@ -1,0 +1,101 @@
+name: Install published v0.33.0.0 files on Apple silicon
+on:
+  push:
+    branches: ['release/v0.33.0.0']
+    paths: ['.github/workflows/verify-downloads.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'skryl/mlx-onnx'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Retrieve public release files without a source checkout
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          curl --fail --silent --show-error --location --retry 3 -o mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl https://github.com/skryl/mlx-onnx/releases/download/v0.33.0.0/mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl
+          echo '71f21765e58b4bd13c943f9cf3b9785d87598dceaa3258fc7b40d4081310f923  mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl' | shasum -a 256 --check -
+      - name: Install the arm64 wheel and run MLX on Metal
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          wheels=(./*.whl)
+          wheel="${wheels[0]}"
+          if curl -fsS -o /dev/null https://pypi.org/pypi/mlx-onnx/0.33.0.0/json; then
+            python -m pip download --no-cache-dir --no-deps --only-binary=:all:               --index-url https://pypi.org/simple --dest registry mlx-onnx==0.33.0.0
+            cmp "$wheel" "registry/$(basename "$wheel")"
+            wheel="registry/$(basename "$wheel")"
+            echo "Verified the PyPI wheel against the GitHub copy"
+          fi
+          python -m pip install --no-cache-dir "$wheel" numpy onnx onnxruntime
+          python -m pip check
+          test -e "$(python -I -m mlx --cmake-dir)/share/cmake/MLX/MLXConfig.cmake"
+          python -I - <<'PYTHON'
+          import mlx.core as mx
+          print("Apple GPU", mx.device_info(mx.gpu))
+          assert mx.arange(4, dtype=mx.float32, stream=mx.gpu).sum().item()==6
+          PYTHON
+          python -I - <<'PYTHON'
+          import importlib.metadata as metadata
+          from pathlib import Path
+          import sys, json
+          import mlx.core as mx
+          import mlx_onnx as converter
+          import onnx, onnxruntime as ort
+          import numpy as np
+          assert mx.__version__=='0.33.0'
+          assert converter.__version__==metadata.version("mlx-onnx")=='0.33.0.0'
+          assert all(Path(m.__file__).resolve().is_relative_to(Path(sys.prefix)) for m in (mx,converter))
+          print(sys.version.split()[0], 'MLX',mx.__version__, mx.__file__, 'MLX ONNX',converter.__version__,converter.__file__,flush=True)
+          use_metal=sys.platform=='darwin'
+          mx.set_default_device(mx.gpu if use_metal else mx.cpu)
+          if use_metal:assert mx.metal.is_available() and mx.default_device()==mx.gpu
+          weight=mx.array([[2.,0.],[0.,0.5]])
+          bias=mx.array([0.25,-1.0])
+          mx.eval(weight,bias)
+          def run(x):return x@weight+bias
+          sample=mx.zeros((2,2),dtype=mx.float32)
+          graph=converter.export_ir(run,sample)
+          report=json.loads(converter.ir_compatibility_report_json(graph,opset=18))
+          assert report['ready_for_stub_conversion']
+          converter.ir_to_onnx('inline.onnx',graph,opset=18,model_name='affine')
+          converter.export_onnx('external.onnx',run,sample,opset=18,external_data=True,external_data_file='weights.data',external_data_size_threshold=0)
+          assert Path('weights.data').stat().st_size>0
+          data=np.array([[1.0,2.0],[-1.0,3.0]],dtype='float32')
+          expected=np.asarray(run(mx.array(data)))
+          np.testing.assert_array_equal(expected,np.array([[2.25,0.0],[-1.75,0.5]],dtype='float32'))
+          summary={'python':sys.version.split()[0],'mlx':mx.__version__,'onnx_exporter':converter.__version__,'device':str(mx.default_device()),'onnx_runtime':ort.__version__,'graphs':{}}
+          files=[Path('inline.onnx'),Path('external.onnx')]
+          for folder in ('github','rubygems'):
+           path=Path.cwd().parent/folder/'ruby.onnx'
+           if path.exists():files.append(path)
+          for file in files:
+           onnx.checker.check_model(str(file))
+           graph_model=onnx.load(str(file),load_external_data=True)
+           onnx.checker.check_model(graph_model,full_check=True)
+           source=str(file) if file.name=='inline.onnx' else graph_model.SerializeToString()
+           session=ort.InferenceSession(source,providers=['CPUExecutionProvider'])
+           spec,=session.get_inputs()
+           output,=session.run(None,{spec.name:data})
+           np.testing.assert_array_equal(output,expected)
+           print(str(file),output.tolist())
+           summary['graphs'][str(file) if not file.is_absolute() else file.parent.name+'/'+file.name]=output.tolist()
+          matrix=mx.eye(32)
+          offset=mx.arange(32,dtype=mx.float32)
+          mx.eval(matrix,offset)
+          converter.export_onnx('default.onnx',lambda x:x@matrix+offset,mx.zeros((2,32)),external_data=True)
+          assert Path('default.data').stat().st_size==32*32*4
+          onnx.checker.check_model('default.onnx',full_check=True)
+          session=ort.InferenceSession('default.onnx',providers=['CPUExecutionProvider'])
+          data=np.arange(64,dtype=np.float32).reshape(2,32)
+          output,=session.run(None,{session.get_inputs()[0].name:data})
+          np.testing.assert_array_equal(output,data+np.arange(32,dtype=np.float32))
+          summary['default_threshold']={'direct_file_load':True,'shape':list(output.shape),'external_bytes':Path('default.data').stat().st_size}
+          Path('results.json').write_text(json.dumps(summary,indent=2)+'\n')
+          print('Independent input matched for',len(files)+1,'graphs on',mx.default_device())
+          PYTHON
