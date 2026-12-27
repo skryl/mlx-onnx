@@ -1,4 +1,4 @@
-name: Verify PyPI publishing access for v0.33.0.0
+name: Publish v0.33.0.0 to PyPI
 on:
   push:
     branches: ['release/v0.33.0.0']
@@ -7,39 +7,21 @@ permissions:
   contents: read
   id-token: write
 jobs:
-  verify:
+  publish:
     if: github.repository == 'skryl/mlx-onnx'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Check for a configured publishing method without uploading
-        env:
-          HAS_API_CREDENTIAL: ${{ secrets.PYPI_API_TOKEN != '' || secrets.PYPI_TOKEN != '' || secrets.TWINE_PASSWORD != '' }}
+      - name: Retrieve and verify the public release
         run: |
-          python3 - <<'PY'
-          import json, os, sys, urllib.request, urllib.error
-          if os.environ["HAS_API_CREDENTIAL"] == "true":
-              print("PyPI API credential configured. Upload will verify its scope.")
-              sys.exit(0)
-          oidc = urllib.request.Request(
-              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=pypi",
-              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
-          )
-          with urllib.request.urlopen(oidc, timeout=20) as response:
-              identity = json.load(response)["value"]
-          exchange = urllib.request.Request(
-              "https://pypi.org/_/oidc/mint-token",
-              data=json.dumps({"token": identity}).encode(),
-              headers={"Content-Type": "application/json"},
-          )
-          try:
-              with urllib.request.urlopen(exchange, timeout=20) as response:
-                  if not json.load(response).get("token"):
-                      sys.exit("Missing credential in trusted publisher response")
-          except urllib.error.HTTPError as e:
-              print("::error::PyPI rejected trusted publishing with HTTP", e.code)
-              if b"invalid-publisher" in e.read():
-                  print("::error::No matching trusted publisher on PyPI")
-              sys.exit(1)
-          print("PyPI trusted publishing is available. No artifacts were uploaded.")
-          PY
+          set -euo pipefail
+          mkdir dist
+          curl --fail --silent --show-error --location --retry 3 -o dist/mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl https://github.com/skryl/mlx-onnx/releases/download/v0.33.0.0/mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl
+          curl --fail --silent --show-error --location --retry 3 -o dist/mlx_onnx-0.33.0.0.tar.gz https://github.com/skryl/mlx-onnx/releases/download/v0.33.0.0/mlx_onnx-0.33.0.0.tar.gz
+          echo '71f21765e58b4bd13c943f9cf3b9785d87598dceaa3258fc7b40d4081310f923  dist/mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl' | sha256sum --check -
+          echo '00bc03d9228094504da0b148991cf163bc1249cc171711e71370bb7a94dd9a87  dist/mlx_onnx-0.33.0.0.tar.gz' | sha256sum --check -
+      - name: Publish both distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN || secrets.PYPI_TOKEN || secrets.TWINE_PASSWORD }}
+          verbose: false
