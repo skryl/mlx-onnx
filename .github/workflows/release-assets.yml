@@ -1,0 +1,39 @@
+name: Stage v0.33.0.0 release files
+on:
+  push:
+    branches: ['release/v0.33.0.0']
+    paths: ['.github/workflows/release-assets.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  upload:
+    if: github.repository == 'skryl/mlx-onnx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 'f6641b26357571dd2e8e0e37b406ecc9d609d9ad'
+          persist-credentials: false
+      - name: Verify the merged revision
+        run: |
+          test "$(git rev-parse HEAD)" = "f6641b26357571dd2e8e0e37b406ecc9d609d9ad"
+          mkdir -p dist
+      - name: Download the verified build from main
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: '17946260679'
+          run-id: '52033687159'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: dist
+      - name: Attach the files and checksums to the draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          test "$(gh api repos/skryl/mlx-onnx/releases/498992210 --jq '[.tag_name,.target_commitish,.draft]|join(" ")')" = "v0.33.0.0 f6641b26357571dd2e8e0e37b406ecc9d609d9ad true"
+          sha256sum mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl mlx_onnx-0.33.0.0.tar.gz | tee SHA256SUMS
+          gh release upload v0.33.0.0 -R skryl/mlx-onnx mlx_onnx-0.33.0.0-cp314-cp314-macosx_15_0_arm64.whl mlx_onnx-0.33.0.0.tar.gz SHA256SUMS
