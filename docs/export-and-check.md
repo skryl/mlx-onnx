@@ -81,7 +81,7 @@ The expected result is `[[2.25, 0.0], [-1.75, 0.5]]`. The checker validates grap
 
 ## Store large weights separately
 
-The direct writer avoids the intermediate JSON representation. This example sets the size threshold to zero so even the small constant tensors exercise external storage.
+The direct writer avoids the intermediate JSON representation. The default threshold of 1,024 bytes keeps small shape tensors in the model. This example sets it to zero to exercise external storage with a tiny model. That also moves the shape for the broadcast addition into the data file. Load the external data before shape inference so the checker and ONNX Runtime can read it.
 
 ```python
 exporter.export_onnx(
@@ -93,10 +93,17 @@ exporter.export_onnx(
     external_data_file="affine_external.data",
     external_data_size_threshold=0,
 )
-onnx.checker.check_model("affine_external.onnx", full_check=True)
+external = onnx.load("affine_external.onnx", load_external_data=True)
+onnx.checker.check_model(external, full_check=True)
+external_session = ort.InferenceSession(
+    external.SerializeToString(), providers=["CPUExecutionProvider"]
+)
+external_input, = external_session.get_inputs()
+result, = external_session.run(None, {external_input.name: values})
+np.testing.assert_allclose(result, expected, rtol=1e-5, atol=1e-6)
 ```
 
-Move the `.onnx` file and its tensor file together. The model stores a relative reference to the tensor file. Use the model path when opening it with the checker or ONNX Runtime so the reader can locate the weights.
+Move the `.onnx` file and its tensor file together. The model stores a relative reference to the tensor file. For large models, keep the default threshold or choose one larger than the shape tensors. Then pass the model path to the checker and ONNX Runtime so they can find the weights without first loading them all into a single protobuf. Serializing the entire model in memory, as above, is only suitable for small models.
 
 ## Diagnose a mismatch
 
